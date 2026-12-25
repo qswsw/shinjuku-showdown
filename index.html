@@ -461,9 +461,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; border
 .skill.follow .label { color: #ffda64 }
 .skill[data-move=s2].purple { --base: #63128a; --tint: #ebb6ff }
 .skill[data-move=attack].follow { --base: #72001c; --tint: #ef4c5b }
-#extraGroup small { display: block; margin-top: 6px }
-#entryInfo, #panel a { color: #9bdeff; text-underline-offset: 3px; text-decoration: underline }
-#entryInfo { font-weight: 600 }
+#panel a { color: #9bdeff; text-underline-offset: 3px; text-decoration: underline }
 #panel[data-view=credits] #panelBody > * + * { margin-top: 11px }
 #panel[data-view=credits] h2 { margin-bottom: 0 }
 #trackHead > div { min-width: 0 }
@@ -504,7 +502,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; border
   #panel[data-view=settings] #panelBody > * + * { margin-top: 0 }
   #modeGroup, #sideGroup, #difficulty { grid-column: 1 }
   #areaGroup { grid-column: 2; grid-row: 1 / 3 }
-  #extraGroup { grid-column: 2; grid-row: 3; align-self: start }
+  #introGroup { grid-column: 2; grid-row: 3; align-self: start }
   #details, #panel[data-view=settings] #panelBody > .row { grid-column: 1 / -1 }
 }
 @container game (min-width: 601px) and (max-height: 486px) {
@@ -513,7 +511,7 @@ kbd { display: inline-flex; align-items: center; justify-content: center; border
   #panel[data-view=settings] h2 { font-size: 14px; margin-bottom: 4px }
   #panel[data-view=settings] #panelBody small, #panel[data-view=settings] #details { font-size: 12px; line-height: 1.35 }
   #panel[data-view=settings] #panelBody .row:not(#areas) button { height: 35px }
-  #panel[data-view=settings] #panelBody #stageNote, #extraGroup small { margin-top: 3px }
+  #panel[data-view=settings] #panelBody #stageNote { margin-top: 3px }
   #panel[data-view=settings] #panelBody #areas button { height: 55px }
 }
 
@@ -1054,7 +1052,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const slashDamage = [130, 35, 35];
   const cleaveDamage = [28, 28, 28, 84], pursuitDamage = [36, 36, 36, 112];
   const sumDamage = list => list.reduce((total, damage) => total + damage, 0);
-  // 领域与扩展招式读取、扣除同一个冷却，只在 _advance 中递减一次。
+  // 领域与四格大招读取、扣除同一个冷却，只在 _advance 中递减一次。
   const withSpecial = cd => ({ ...cd, get special() { return this.ult; }, set special(t) { this.ult = t; } });
   const variants = {
     purple: { name: '茈', fullName: '虚式「茈」', move: 's2', damage: 212,
@@ -1173,7 +1171,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     constructor(options = {}) {
       this.mode = ['cpu', 'local', 'training'].includes(options.mode) ? options.mode : 'cpu';
       this.difficulty = Object.prototype.hasOwnProperty.call(bots, options.difficulty) ? options.difficulty : 'normal';
-      this.extras = options.extras === undefined || options.extras === true;
       this.cooldowns = withSpecial(this.mode === 'training' ? practiceCooldowns : cooldowns);
       const hero = options.hero === 1 ? 1 : 0;
       this.fighters = [makeFighter(0, hero, this.mode === 'training'), makeFighter(1, 1 - hero, false)];
@@ -1302,9 +1299,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     _cutscene() {
       const c = this.cinematic;
       const other = this.fighters[c.other];
-      // 格挡和扩展招式不能反开领域，定格期间的误按不留到解冻后消耗冷却或能量。
+      // 格挡和四格大招不能反开领域，定格期间的误按不留到解冻后消耗冷却或能量。
       other._input.queue.guard = 0;
-      if (this.extras) other._input.queue.special = 0;
+      other._input.queue.special = 0;
       if (this.canCounter(c.other) && (other._input.queue.ult > 0 || c._frame === c._counterAt)) {
         this._cast(other, this.fighters[c.id], 'ult');
         return;
@@ -1428,7 +1425,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         this._cast(f, other, 'guard');
       } else if (this.time > 0 && (free || cancel) && queue.ult > 0 && f.cd.ult === 0 && f.energy >= 100) {
         this._cast(f, other, 'ult');
-      } else if (this.time > 0 && this.extras && (free || cancel) && queue.special > 0 && !f.cd.ult && f.energy >= 100) {
+      } else if (this.time > 0 && (free || cancel) && queue.special > 0 && !f.cd.ult && f.energy >= 100) {
         this._cast(f, other, 'special');
       } else if ((free || cancel || (f.state === 's1' && linked)) && queue.s2 > 0 && f.cd.s2 === 0) {
         this._cast(f, other, 's2');
@@ -1810,7 +1807,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
       // 重击后可趁对手倒地拉开距离。每次只选择一次，等保护接近结束再放箭或茈。
       const spec = heroes[f.hero].moves.special;
-      if (this.extras && f.energy >= 100 && !f.cd.ult && depth < spec.ry * .75 &&
+      if (f.energy >= 100 && !f.cd.ult && depth < spec.ry * .75 &&
           (other.state === 'down' || (other.state === 'air' && other._knockdown && other.vz < 0))) {
         if (ai.prepare === undefined) ai.prepare = rand() < .42;
         if (ai.prepare) {
@@ -1832,7 +1829,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         ));
         if ((melee || skill || incoming) && rand() < cfg.guard) return { guard: true };
       }
-      const winding = this.extras && other.state === 'special' && other._frame >= cfg.reaction &&
+      const winding = other.state === 'special' && other._frame >= cfg.reaction &&
         other._frame < heroes[other.hero].moves.special.release && depth < heroes[other.hero].moves.special.ry &&
         (f.x - other.x) * other.face > 0;
       const threat = winding || this.effects.some(fx => fx.id !== f.id && (
@@ -1850,7 +1847,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         return ai.walk;
       }
       const exposed = other.inv < .18;
-      if (this.extras && f.energy >= 100 && !f.cd.ult && exposed && dist > 460 &&
+      if (f.energy >= 100 && !f.cd.ult && exposed && dist > 460 &&
           depth < spec.ry * .75 && rand() < (dist > 800 ? .8 : .4)) return { special: true };
       if (f.energy >= 100 && !f.cd.ult && exposed && dist < 800 && depth < 110 && rand() < .79) {
         return { ult: true };
@@ -5464,7 +5461,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const poses = {
     idle: '待机 / 全身图', run: '跑动', attack1: '普攻一段', attack2: '普攻二段',
     attack3: '普攻三段', attack4: '普攻四段', s1: '一技能', s2: '二技能', ult: '奥义',
-    special: '扩展招式', dodge: '替身', hit: '受击', air: '浮空', down: '倒地', rise: '起身', portrait: '头像'
+    special: '四格大招', dodge: '替身', hit: '受击', air: '浮空', down: '倒地', rise: '起身', portrait: '头像'
   };
   const images = new Map();
   const sheets = {};
@@ -6773,10 +6770,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       hero?'满能量时按领域键。双手结印后，神龛从街区浮现，斩击落在地面与对手之间。':'满能量时按领域键。单手结印后空间转暗，定身六段，再由黑色中心向外爆开。'],
     ['clash','领域对撞',['C01','C02','M09'],592,167,80,
       '对手展开领域后，0.8 秒内反开。先展示双方结印，再切入领域相撞和结界破碎，两人无伤弹开。'],
-    hero?['special','扩展 · 火焰弓矢「开」',['A08','S02','S08'],720,155,55,
-      'A08 是涩谷时期的拉弓动作。这里改用伏黑受肉造型，双手火焰参考 S02。开启扩展后点按 I 或 3，蓄力可被打断。']:
-      ['special','扩展 · 200% 茈',['G08','M12'],720,166,69,
-      'G08 提供开战前的手势，M12 提供爆发远景。开启扩展后点按 I 或 3 蓄力，和「苍」接「赫」分开判定。'],
+    hero?['special','四格大招 · 火焰弓矢「开」',['A08','S02','S08'],720,155,55,
+      'A08 是涩谷时期的拉弓动作。这里改用伏黑受肉造型，双手火焰参考 S02。满四格后点按 I 或 3，蓄力可被打断。']:
+      ['special','四格大招 · 200% 茈',['G08','M12'],720,166,69,
+      'G08 提供开战前的手势，M12 提供爆发远景。满四格后点按 I 或 3 蓄力，和「苍」接「赫」分开判定。'],
     ['stage','场景 · 新宿大铁桥',['L01','M12'],559,208,174,
       '对照绿色高架桥、蛹形高楼和站前路面。观察冲击后断开的桥身、远处楼体的缺口和地面裂纹。'],
     ['west','场景 · 新宿警署前',['L03','M12'],559,208,174,
@@ -6810,7 +6807,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const [key,,,gap]=lesson;
       scene.reset(key==='stage'||key==='west'?key:area);
       scene.fx=new DuelFX();
-      game=new Duel({hero:Number(who.value),mode:'local',extras:key==='special',seed:7});
+      game=new Duel({hero:Number(who.value),mode:'local',seed:7});
       const [a,b]=game.fighters;
       a.x=800-gap/2;b.x=800+gap/2;a.energy=b.energy=100;
       frame=0;
@@ -7349,13 +7346,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   function svg(key) {
     return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">'+icons[key]+'</svg>';
   }
-  // 触屏位置按动作固定，键盘调整只改键名。关闭扩展只移除 I / 3。
+  // 触屏位置按动作固定，两位玩家在所有模式下都有七个操作键。
   const bindings={
     attack:['J','1'],dodge:['L','2'],s1:['U','4'],s2:['K','5'],ult:['O','6'],
     special:['I','3'],guard:['空格','7']
   };
   const firstCode=move=>bindings[move][0]==='空格'?'Space':'Key'+bindings[move][0];
-  let moves=Object.keys(bindings);
+  const moves=Object.keys(bindings);
   const labels={cpu:'人机对战',local:'本地双人',training:'自由训练',easy:'简单',normal:'普通',hard:'困难'};
   const glyphs={
     guard:'<path d="M50 6 84 19V43Q84 69 50 91 16 69 16 43V19Z" fill="#08364e" stroke="currentColor" stroke-width="6"/><path d="M50 16 75 25V43Q75 62 50 80Z" fill="#2d9cb8"/><path d="M33 34 65 62M67 34 35 62" stroke="currentColor" stroke-width="9"/><path d="m28 28 7-3 8 6-8 9-9-5zm44 0-7-3-8 6 8 9 9-5Z"/>',
@@ -7428,7 +7425,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const toolTouches=new Map();
   const current={x:0,y:0,id:null};
   const stages={stage:'新宿大铁桥',west:'新宿警署前'};
-  let options={mode:'cpu',hero:0,difficulty:'normal',area:'stage',extras:true,intro:true}, game, phase='cover', page='';
+  let options={mode:'cpu',hero:0,difficulty:'normal',area:'stage',intro:true}, game, phase='cover', page='';
   let stats, timer=0, enabled=true, lastTime=0,accumulator=0;
   let entrance=null, entryReady=false, previewSettings=null;
   let assetsReady=false, enterQueued=false, loadFailed=false, rotated;
@@ -7634,7 +7631,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   function controls() {
     const hero=options.hero;
-    moves=Object.keys(bindings).filter(k=>options.extras||k!=='special');
     btns={};
     $('skills').classList.toggle('red',hero===1);
     $('skills').innerHTML='';
@@ -7830,7 +7826,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     $('practice').hidden=phase!=='fight'||options.mode!=='training';
     $('pad').classList.toggle('dual',phase==='fight'&&options.mode==='local');
     $('versusLabel').textContent=labels[options.mode]+(options.mode==='cpu'?'  ·  '+labels[options.difficulty]:'')+
-      (options.extras?'  ·  七键':'  ·  六键')+(options.mode==='training'?'  ·  不限时':'  ·  '+Duel.ROUND_SECONDS+' 秒');
+      '  ·  七键'+(options.mode==='training'?'  ·  不限时':'  ·  '+Duel.ROUND_SECONDS+' 秒');
     $('goText').textContent=options.mode==='training'?'开始训练':'开始对战';
     root.style.setProperty('--tone',options.hero?'#ff7861':'#6fdfff');
   }
@@ -8088,9 +8084,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       <div id="sideGroup"><h2>玩家一使用</h2><div class="row" id="sides"></div></div>
       <div id="difficulty"><h2>电脑难度</h2><div class="row" id="levels"></div></div>
       <div id="areaGroup"><h2>对战场景</h2><div class="row" id="areas"></div><small id="stageNote"></small></div>
-      <div id="extraGroup">
-        <div class="row"><button id="extras" aria-pressed="false"></button><button id="introToggle" aria-pressed="true"></button></div>
-        <small>扩展招式 ${bindings.special.join(' / ')} 与领域共用能量和冷却。<button id="entryInfo">入场预览与署名</button></small>
+      <div id="introGroup"><h2>入场动画</h2>
+        <div class="row"><button id="introToggle" aria-pressed="true"></button><button id="entryInfo">预览与署名</button></div>
       </div>
       <p id="details"></p>
       <div class="row"><button id="apply" class="gold">确定</button><button id="cancel">取消</button></div>`);
@@ -8110,22 +8105,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     }
     function explain(){
       $('difficulty').hidden=pending.mode!=='cpu';
-      $('extras').setAttribute('aria-pressed',pending.extras);
-      $('extras').textContent=pending.extras?'扩展已开 · 七键':'扩展已关 · 六键';
-      $('extras').title='「200% 茈」与涩谷篇「开」 · '+bindings.special.join(' / ');
       $('introToggle').disabled=!entryReady;
       $('introToggle').setAttribute('aria-pressed',pending.intro&&entryReady);
-      $('introToggle').textContent='入场动画 '+(!entryReady?'缺失':pending.intro?'已开':'已关');
+      $('introToggle').textContent=!entryReady?'素材缺失':pending.intro?'自动播放已开':'自动播放已关';
       $('details').textContent=({
         cpu:'一局定胜负，限时 '+Duel.ROUND_SECONDS+' 秒。超时比较体力，相同则平局。按空格格挡正面攻击，受击时按 '+bindings.dodge[0]+' 替身。',
-        local:'限时 '+Duel.ROUND_SECONDS+' 秒。玩家二用方向键走位，1 普攻，2 替身，'+(pending.extras?'3 扩展，':'')+'4 和 5 放技能，6 开领域，7 格挡。支持数字小键盘。',
+        local:'限时 '+Duel.ROUND_SECONDS+' 秒。玩家二用方向键走位，1 普攻，2 闪避或替身，3 四格大招，4 和 5 放技能，6 开领域，7 格挡。支持数字小键盘。',
         training:'不限时，能量充满，冷却加快。按 G 格挡对练，在命中前 0.15 秒点按空格可完美格挡。按 T 练习反开领域，按 R 重置。'
       })[pending.mode];
     }
     group('modes','mode',['cpu','local','training'],v=>labels[v]);
     group('sides','hero',[0,1],n=>DuelMedia.name(n));
     group('levels','difficulty',['easy','normal','hard'],v=>labels[v]);
-    $('extras').onclick=()=>{pending.extras=!pending.extras;explain();};
     $('introToggle').onclick=()=>{pending.intro=!pending.intro;explain();};
     $('entryInfo').onclick=()=>credits(pending);
     group('areas','area',Object.keys(stages),key=>stages[key]);
@@ -8167,7 +8158,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       $('moveA').setAttribute('aria-pressed',i===0);$('moveB').setAttribute('aria-pressed',i===1);
       $('walk').textContent=isP2?'玩家二用方向键移动，招式支持主键盘或数字小键盘。':
         '用 WASD 或左侧摇杆走位，长按普攻可连续出招。按 Esc 暂停。';
-      $('walk').textContent+=options.extras?' 扩展招式与领域共用能量和冷却。':' 在对战设置中可选「200% 茈」和「开」。';
+      $('walk').textContent+=' 四格大招与领域共用能量和冷却。';
       if(options.mode==='training')$('walk').textContent+=' 点「格挡对练」或按 G 重练，完美格挡后可立刻还击。';
       $('list').innerHTML=moves.map(m=>{
         const desc=Duel.HEROES[hero].moves[m];
