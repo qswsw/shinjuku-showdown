@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#0b101b">
+  <title>新宿决战 · 五条悟 VS 两面宿傩</title>
+  <link rel="icon" href="data:,">
+  <script src="viewport.js"></script>
+  <link rel="stylesheet" href="game.css">
+  <link rel="stylesheet" href="cover.css">
+</head>
+<body>
+  <section id="cover" hidden aria-labelledby="coverTitle" aria-busy="true">
+    <div class="coverArt" aria-hidden="true">
+      <img id="coverCity" alt="" draggable="false">
+      <img id="coverGojo" alt="" draggable="false">
+      <img id="coverSukuna" alt="" draggable="false">
+      <div class="cinders"></div>
+    </div>
+    <div class="coverMark">
+      <svg class="ink" viewBox="0 0 1000 250" preserveAspectRatio="none" aria-hidden="true">
+        <path fill="#08040a" d="M6 95 285 35l-114 9 297-29-76 13L952 6l-107 18 138-6-115 28 84-6-18 26 66-3-94 30 35 6-37 30 21-4-60 44 103-1-177 25 62 5-490 20 120-15-453 42 225-45-215 22 76-39-111 12 68-25-51 6 72-36-30-13 190-34-211 25 64-28Z"/>
+        <path fill="#b31017" d="M0 127 311 63 79 119l86-10-123 30 34-13Zm68 112 217-41-84 22 410-42-362 46 51-10Zm528-27 114-27 232-33-91 21 149-18-351 54 64-15Z"/>
+        <path fill="#ff3c25" d="m113 240 455-62-252 39-67 3Zm562-39 249-39-114 23ZM760 37 976 7 829 34Z"/>
+      </svg>
+      <h1 id="coverTitle"><span>新</span><span>宿</span><span>决</span><span>战</span></h1>
+      <div class="roman" aria-hidden="true">SHINJUKU SHOWDOWN</div>
+    </div>
+    <button id="enterGame"><span id="enterText">进入游戏</span><span data-icon="chevrons"></span></button>
+    <button id="coverMusic" aria-pressed="false" aria-label="播放封面音乐" title="播放封面音乐 · V">
+      <small aria-hidden="true">点按播放音乐</small>
+      <span aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+    </button>
+  </section>
+  <main id="screen" hidden inert aria-label="新宿决战 · 五条悟对战两面宿傩">
+    <canvas id="arena" width="1600" height="900" aria-label="对战画面"></canvas>
+    <div id="introBar" hidden>
+      <button id="pauseIntro" title="暂停入场 · Esc" aria-label="暂停入场" data-icon="pause"></button>
+      <button id="skipIntro" title="跳过入场 · 空格 / Enter">跳过<span data-icon="chevrons"></span></button>
+    </div>
+    <div id="tools">
+      <button id="backCover" title="返回封面" aria-label="返回封面" data-icon="back"></button>
+      <button id="materials" title="载入素材" aria-label="载入素材" data-icon="image"></button>
+      <button id="music" title="配乐、语音与音效 · V 切换配乐" aria-label="配乐、语音与音效" data-icon="note"></button>
+      <button id="sound" title="关闭音效 · M" aria-label="关闭音效" data-icon="sound"></button>
+      <button id="full" title="全屏 · F" aria-label="全屏" data-icon="expand"></button>
+      <button id="pause" title="暂停 · Esc" aria-label="暂停" data-icon="pause" hidden></button>
+    </div>
+    <div id="pad">
+      <div id="stick" aria-label="拖动摇杆走位">
+        <div class="track">
+          <span class="dir up">W</span><span class="dir left">A</span>
+          <span class="dir down">S</span><span class="dir right">D</span>
+          <div id="thumb"></div>
+        </div>
+      </div>
+      <div id="skills" aria-label="玩家一招式按键"></div>
+    </div>
+    <div id="lobby">
+      <div id="versusLabel"></div>
+      <button id="go" class="gold">
+        <span id="goText">开始对战</span><span data-icon="chevrons"></span>
+      </button>
+      <div id="lobbyTools">
+        <button id="setup"><span data-icon="settings"></span>对战设置</button>
+        <button id="manual"><span data-icon="book"></span>招式表</button>
+      </div>
+    </div>
+    <div id="callout" hidden></div>
+    <div id="chain" hidden></div>
+    <div id="dialogue" role="status" hidden></div>
+    <div id="notice" role="status" hidden></div>
+    <div id="practice" hidden>
+      <button id="resetPractice" title="重置位置 · R" data-icon="reset">重置</button>
+      <button id="guardPractice" title="格挡对练 · G">格挡对练</button>
+      <button id="clashPractice" title="领域对练 · T">领域对练</button>
+      <button id="showGuide" data-icon="book">招式</button>
+    </div>
+  </main>
+  <div id="boot">
+    <strong>新宿决战</strong>
+    <progress id="loadLine" max="1" value="0"></progress>
+    <small id="bootMsg">正在载入封面</small>
+  </div>
+  <dialog id="panel" aria-labelledby="panelTitle">
+    <header><h1 id="panelTitle"></h1><button id="close" data-icon="close" aria-label="关闭"></button></header>
+    <section id="panelBody"></section>
+  </dialog>
+  <noscript>请启用浏览器的 JavaScript 即可开始。</noscript>
+  <script src="cover.js"></script>
+  <script src="engine.js"></script>
+  <script src="vfx.js"></script>
+  <script src="sound.js"></script>
+  <script src="music.js"></script>
+  <script src="voice.js"></script>
+  <script src="media.js"></script>
+  <script src="shinjuku.js"></script>
+  <script src="motion.js"></script>
+  <script src="environment.js"></script>
+  <script src="scene.js"></script>
+  <script src="study.js"></script>
+  <script src="entry-art.js"></script>
+  <script src="entrance.js"></script>
+  <script src="game.js"></script>
+</body>
+</html>
