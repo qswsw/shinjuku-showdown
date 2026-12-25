@@ -7,12 +7,27 @@
     coverCity: 'assets/coverCity.webp'
   };
   const line = document.getElementById('loadLine');
+  // 公网偶尔会在一张图快下完时断开。只补取这一张，不重启队列或丢失首次点按。
+  function loadImage(source, img = new Image()) {
+    let retry = /^https?:$/.test(location.protocol) && !source.startsWith('data:');
+    return new Promise((resolve, reject) => {
+      img.onload = () => resolve(img);
+      img.onerror = () => {
+        if (!retry) return reject(new Error(source.startsWith('data:') ? '内嵌图片加载失败' : '图片加载失败 ' + source));
+        retry = false;
+        setTimeout(() => { img.src = source; }, 300);
+      };
+      img.src = source;
+    }).finally(() => { img.onload = img.onerror = null; });
+  }
+
   const loading = Object.entries(images).map(async ([id, source]) => {
     const img = document.getElementById(id);
     img.fetchPriority = 'high';
-    img.src = source;
-    try { await img.decode(); }
-    catch { img.hidden = true; }
+    try {
+      await loadImage(source, img);
+      await img.decode();
+    } catch { img.hidden = true; }
   });
   loading.push(document.fonts?.load('100px CoverInk', '新宿决战'));
   line.max = loading.length;
@@ -40,5 +55,5 @@
     }
     return Promise.all(Array.from({length: Math.min(6, total)}, worker));
   }
-  window.DuelCover = { ready, batch, start };
+  window.DuelCover = { ready, loadImage, batch, start };
 })();

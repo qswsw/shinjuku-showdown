@@ -33,11 +33,7 @@
     try {
       const image = new Image();
       image.decoding = 'async';
-      await new Promise((resolve, reject) => {
-        image.onload = resolve;
-        image.onerror = reject;
-        image.src = files[id];
-      });
+      await root.DuelCover.loadImage(files[id], image);
       if (image.decode) await image.decode();
       const { width, height } = sources[id];
       if (image.naturalWidth !== width || image.naturalHeight !== height) return id;

@@ -33,15 +33,9 @@
     const sx=size?img.width/size[0]:1, sy=size?img.height/size[1]:1;
     c.drawImage(img,x*sx,y*sy,w*sx,h*sy,dx,dy,dw,dh);
   }
-  const ready = DuelCover.batch(Object.entries(paths), ([key,path]) => new Promise((resolve,reject)=>{
-    const img=new Image();
-    img.onload=()=>{
-      images.set(key,img);
-      resolve();
-    };
-    img.onerror=()=>reject(new Error(key));
-    img.src=path;
-  }));
+  const ready = DuelCover.batch(Object.entries(paths), async ([key,path]) => {
+    images.set(key, await DuelCover.loadImage(path));
+  });
 
   // 每项为图集号、非透明边界、横向支撑点、缩放、着力点。坐标均在原始图集中。
   const frames = [{
