@@ -6,6 +6,21 @@
   <meta name="theme-color" content="#0b101b">
   <title>新宿决战 · 五条悟 VS 两面宿傩</title>
   <link rel="icon" href="data:,">
+</head>
+<body>
+  <script>
+    // 先有 body，慢网时浏览器才能在样式和封面脚本到达前绘制、响应重试按钮。
+    setTimeout(() => {
+      if (window.DuelOpening) return;
+      const retry = document.createElement('button');
+      retry.id = 'startupRetry';
+      retry.textContent = '加载较慢 · 重试';
+      retry.style.cssText = 'position:fixed;z-index:10;left:50%;bottom:8%;transform:translateX(-50%);' +
+        'padding:12px 24px;background:#8d1321;color:#fff8ed;border:1px solid #ffca83;font:bold 16px sans-serif';
+      retry.onclick = () => location.reload();
+      document.body.append(retry);
+    }, 15000);
+  </script>
   <script>
 // 横屏坐标供舞台、触控和弹窗共用。方向锁只是增强，普通标签页不需要全屏权限。
 (() => {
@@ -14,14 +29,17 @@
   const coarse = matchMedia('(pointer: coarse)');
   const mobile = () => coarse.matches || navigator.maxTouchPoints > 0 &&
     (navigator.userAgentData?.mobile || /Android|iPhone|iPad|Mobile|Macintosh/.test(navigator.userAgent));
+  const panelOpen = () => document.getElementById('panel')?.open;
   const listeners = new Set();
-  let rotated = false, locked = false, last;
+  let rotated = false, locked = false, fittedZoom = 1, last;
 
   function read() {
-    // 跟随移动浏览器地址栏伸缩，但不在双指缩放时反向缩小画面。
+    // 可见区域会在布局视口内平移，宽高不一定变化。保留未缩放的布局尺寸和安全区。
     const touch = mobile();
-    const view = touch && window.visualViewport?.scale === 1 && window.visualViewport;
-    const w = view?.width || innerWidth, h = view?.height || innerHeight;
+    const view = touch && window.visualViewport;
+    const zoom = view?.scale || 1;
+    const w = view?.width ? Math.round(view.width * zoom) : innerWidth;
+    const h = view?.height ? Math.round(view.height * zoom) : innerHeight;
     const css = getComputedStyle(root);
     const inset = side => parseFloat(css.getPropertyValue('--inset-' + side)) || 0;
     const left = inset('left'), top = inset('top');
@@ -29,12 +47,18 @@
     const safeH = Math.max(1, h - top - inset('bottom'));
 
     // 只保留横屏。窄桌面和近方屏取安全区居中的 4:3，宽屏沿用实际比例。
-    rotated = touch && h > w;
-    const width = rotated ? safeH : safeW;
-    const height = Math.min(rotated ? safeW : safeH, width * .75);
+    const turn = touch && h > w;
+    const width = turn ? safeH : safeW;
+    const height = Math.min(turn ? safeW : safeH, width * .75);
+    // 弹窗可在当前比例上继续放大阅读。缩回时不能沿用上次对战的比例把菜单压得更小。
+    if (zoom > fittedZoom && panelOpen() && last && turn === rotated &&
+        last.width === width && last.height === height) return last;
+    fittedZoom = zoom;
+    rotated = turn;
     root.toggleAttribute('data-rotated', rotated);
-    root.style.setProperty('--center-x', left + safeW / 2 + 'px');
-    root.style.setProperty('--center-y', top + safeH / 2 + 'px');
+    root.style.setProperty('--center-x', (view?.offsetLeft || 0) + (left + safeW / 2) / zoom + 'px');
+    root.style.setProperty('--center-y', (view?.offsetTop || 0) + (top + safeH / 2) / zoom + 'px');
+    root.style.setProperty('--view-scale', 1 / zoom);
     root.style.setProperty('--view-width', width + 'px');
     root.style.setProperty('--view-height', height + 'px');
     return {mobile: touch, rotated, width, height, pixelRatio: devicePixelRatio};
@@ -63,6 +87,25 @@
     for (const fn of listeners) fn(size);
   }
 
+  // 部分 WebView 在系统手势结束或返回前台后才更新视口，不再派发 resize。
+  function restore() {
+    refresh();
+    requestAnimationFrame(refresh);
+  }
+
+  // iOS 宿主可能在画布外的安全区接管手势。保留对话框的原生滚动、缩放和滑杆。
+  function guardGesture(e) {
+    if (e.cancelable && mobile() && !panelOpen()) e.preventDefault();
+  }
+  for (const type of ['touchmove', 'gesturestart', 'gesturechange']) {
+    document.addEventListener(type, guardGesture, {passive: false});
+  }
+  function afterTouch(e) {
+    if (!e.touches.length && !panelOpen()) requestAnimationFrame(refresh);
+  }
+  document.addEventListener('touchend', afterTouch, {passive: true});
+  document.addEventListener('touchcancel', afterTouch, {passive: true});
+
   async function fullscreen() {
     refresh();
     const orientation = screen.orientation;
@@ -78,11 +121,15 @@
     } catch { /* 系统禁用方向锁时继续使用布局旋转。 */ }
   }
 
-  window.DuelViewport = {read, vector, onChange(fn) { listeners.add(fn); }};
+  window.DuelViewport = {read, refresh, vector, onChange(fn) { listeners.add(fn); }};
   read();
   window.addEventListener('resize', refresh);
-  window.addEventListener('orientationchange', refresh);
+  window.addEventListener('scroll', refresh, {passive: true});
+  window.addEventListener('orientationchange', restore);
+  window.addEventListener('pageshow', restore);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) restore(); });
   window.visualViewport?.addEventListener('resize', refresh);
+  window.visualViewport?.addEventListener('scroll', refresh);
   screen.orientation?.addEventListener?.('change', refresh);
   coarse.addEventListener('change', refresh);
   document.addEventListener('fullscreenchange', fullscreen);
@@ -98,24 +145,25 @@
   --yellow: #ffcf55;
   --blue: #5de1ff;
   --red: #ff6459;
-  overflow: hidden;
+  height: 100%; overflow: hidden; overscroll-behavior: none;
   --inset-left: env(safe-area-inset-left, 0px);
   --inset-top: env(safe-area-inset-top, 0px);
   --inset-right: env(safe-area-inset-right, 0px);
   --inset-bottom: env(safe-area-inset-bottom, 0px);
 }
+:root:not(:has(#panel[open])) { touch-action: none }
+:root[data-rotated] { --view-angle: 90deg }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent }
 [hidden] { display: none !important }
 /* showModal() 进入浏览器顶层后脱离 body 的变换，两者共用安全区中心和旋转角度。 */
 body, #panel[open] {
   position: fixed; margin: 0; inset: auto; left: var(--center-x); top: var(--center-y);
-  transform: translate(-50%,-50%);
+  transform: translate(-50%,-50%) rotate(var(--view-angle, 0deg)) scale(var(--view-scale, 1));
 }
-:root[data-rotated] :is(body,#panel[open]) { transform: translate(-50%,-50%) rotate(90deg) }
 :root[data-rotated] #panel input[type=range] { touch-action: none }
 body {
   width: var(--view-width); height: var(--view-height);
-  overflow: hidden; overscroll-behavior: none; user-select: none;
+  overflow: hidden; overflow: clip; overscroll-behavior: none; user-select: none;
   container: game / size;
 }
 button, input, select { color: inherit; font: inherit }
@@ -130,7 +178,7 @@ button svg, [data-icon] svg { display: block; width: 1em; height: 1em; pointer-e
 button > *, #stick * { pointer-events: none }
 #screen {
   position: absolute; width: 1600px; height: 900px; transform-origin: left top;
-  overflow: hidden; touch-action: none; -webkit-user-select: none;
+  overflow: hidden; overflow: clip; touch-action: none; -webkit-user-select: none; -webkit-touch-callout: none;
   --dock: 1; --margin: 0px; --tone: #5de1ff;
 }
 #arena { position: absolute; width: 100%; height: 100%; inset: 0; display: block; pointer-events: none }
@@ -414,6 +462,8 @@ kbd { display: inline-flex; align-items: center; justify-content: center; border
 #character input:not([type=checkbox]), #pose { background: #101828; border: 1px solid #5a677e; border-radius: 5px; padding: 6px 8px; max-width: 100% }
 #character input { width: 150px }
 #character input[type=checkbox] { width: auto; accent-color: var(--yellow) }
+#panelBody #profileInfo { margin-top: 0; color: var(--yellow); font-weight: 700 }
+#panelBody #profileInfo:not(:empty) { margin-top: 6px }
 #picture { display: grid; grid-template-columns: 36% 1fr; gap: 16px; align-items: center }
 #picture canvas { width: 100%; background: repeating-conic-gradient(#0f1623 0 25%, #151f30 0 50%) 0/26px 26px; border: 1px solid #5a677e; border-radius: 5px }
 #picture > div > * + * { margin-top: 10px }
@@ -819,8 +869,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 }
 
 </style>
-</head>
-<body>
   <script>
 // 八首用户提供的本地剪辑。单文件内嵌音频，网页按曲目请求。
 (() => {
@@ -850,24 +898,28 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const Context = window.AudioContext || window.webkitAudioContext;
   const nativeOnly = new Set();
   let context, current, previous, upcoming, selected, failedId, decoding = false;
-  let singlePlayer = false, fixedVolume = false;
+  let singlePlayer = false, fixedVolume = false, idleAudio = null;
   let unlocked = false, enabled = true, paused = false, pageHidden = false;
-  let level = .45, fadeStart = 0, duckEnd = 0, frame = 0;
+  let level = .45, fadeStart = 0, frame = 0;
+  let effectEnd = 0, voiceEnd = 0;
   const clamp = n => Math.max(0, Math.min(1, n));
   const wantsPlayback = () => enabled && level > 0;
   const audible = () => unlocked && selected && wantsPlayback() && !paused &&
     !pageHidden && !document.hidden;
 
-  // 浏览器可能拒绝自动播放，切曲时旧曲也可能仍在淡出。只报告所选曲的实际状态。
-  function isPlaying() {
-    if (!audible() || current?.id !== selected) return false;
-    if (current.source) {
-      return context.state === 'running' && context.currentTime > current.start && current.gain.gain.value > 0;
+  function playing(deck) {
+    if (!deck) return false;
+    if (deck.source) {
+      return context.state === 'running' && context.currentTime > deck.start && deck.gain.gain.value > 0;
     }
-    const a = current.audio;
-    return !!a && !current.waiting && !current.buffering && !a.paused && !a.ended && !a.muted && !a.error &&
+    const a = deck.audio;
+    return !!a && !deck.waiting && !deck.buffering && !a.paused && !a.ended && !a.muted && !a.error &&
       a.readyState >= 2 && a.currentTime > 0 && a.volume > 0;
   }
+
+  // 曲目状态只看所选曲。静音键还要识别等新曲起播或淡出期间仍在响的旧曲。
+  const isPlaying = () => !!audible() && current?.id === selected && playing(current);
+  const isAnyPlaying = () => !!audible() && (playing(current) || playing(previous));
 
   function status() {
     if (!audible()) return 'off';
@@ -977,7 +1029,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
   // 仅网络目录版预取一首。设置 src 即可开始准备，切曲时不重复 load()。
   function preload(id = null) {
-    if (bundled || !/^https?:$/.test(location.protocol) || singlePlayer || fixedVolume ||
+    if (bundled || !/^https?:$/.test(location.protocol) || singlePlayer || fixedVolume || idleAudio ||
         !wantsPlayback() || id === selected || !Object.prototype.hasOwnProperty.call(files, id)) id = null;
     if (upcoming?.id === id) return;
     silence(upcoming, true);
@@ -1005,6 +1057,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if (!current || !audible()) return;
     const now = performance.now();
     const transition = !previous ? 1 : current.waiting ? 0 : clamp((now - fadeStart) / 380);
+    const duckEnd = Math.max(effectEnd, voiceEnd);
     const recovery = duckEnd ? clamp((now - duckEnd) / 330) : 1;
     const gain = level * (.24 + .76 * recovery);
     mix(current, Math.sin(transition * Math.PI / 2), gain);
@@ -1031,6 +1084,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         next.audio = previous.audio;
         silence(previous, false);
         previous = null;
+      } else if (idleAudio) {
+        next.audio = idleAudio;
+        idleAudio = null;
       } else if (upcoming?.id === id && !upcoming.audio.error) {
         next.audio = upcoming.audio;
         upcoming = null;
@@ -1095,7 +1151,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if (!audible()) {
       if (upcoming && !wantsPlayback()) preload();
       if (frame) cancelAnimationFrame(frame);
-      frame = duckEnd = 0;
+      frame = effectEnd = voiceEnd = 0;
+      // 提前跳过时照常卸载媒体、取消下载，只留播放器供下一曲换源。
+      // 若新曲还没起播，优先保留仍在播放旧曲的元素，沿用浏览器授予它的许可。
+      if (selected == null && current?.audio) {
+        idleAudio = current.waiting && previous?.audio && !previous.audio.paused ? previous.audio : current.audio;
+      }
       silence(previous, true);
       previous = null;
       silence(current, current?.id !== selected);
@@ -1120,7 +1181,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   function set(id, restart = false) {
     if (id != null && !Object.prototype.hasOwnProperty.call(files, id)) return;
-    if (id !== selected || restart) duckEnd = 0;
+    if (id !== selected || restart) effectEnd = voiceEnd = 0;
     // Rewind on an explicit entrance replay, reusing the decoded track.
     if (restart && current && current.id === id) {
       silence(previous, true);
@@ -1142,17 +1203,24 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if (Number.isFinite(value)) { level = clamp(value); sync(); }
     return level;
   }
-  function duck(seconds = 1.6) {
-    if (seconds === 0) { duckEnd = 0; update(); return; }
-    if (!audible() || !(seconds > 0)) return;
-    duckEnd = Math.max(duckEnd, performance.now() + Math.min(seconds, 10) * 1000);
+  // 人声同一时间只有一句，战斗音效可以重叠。duck(0) 清除整个对局的压低。
+  function duck(seconds = 1.6, source) {
+    if (seconds === 0) {
+      if (!source || source === 'voice') voiceEnd = 0;
+      if (!source || source === 'effects') effectEnd = 0;
+    } else {
+      if (!audible() || !(seconds > 0)) return;
+      const until = performance.now() + Math.min(seconds, 10) * 1000;
+      if (source === 'voice') voiceEnd = until;
+      else effectEnd = Math.max(effectEnd, until);
+    }
     update();
   }
 
   document.addEventListener('visibilitychange', sync);
   window.addEventListener('pagehide', () => { pageHidden = true; sync(); });
   window.addEventListener('pageshow', () => { pageHidden = false; sync(); });
-  window.DuelMusic = { unlock, enable, pause, set, preload, volume, duck, wantsPlayback, isPlaying, status, tracks };
+  window.DuelMusic = { unlock, enable, pause, set, preload, volume, duck, wantsPlayback, isPlaying, isAnyPlaying, status, tracks };
 })();
 
 </script>
@@ -1254,9 +1322,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
   function status() {
     const value = music.status();
-    const playing = value === 'playing';
+    const playing = music.isAnyPlaying();
     const state = value === 'blocked' || value === 'failed' ? 'ready' : value;
-    if (speaker.dataset.state === state) return;
+    if (speaker.dataset.state === state && speaker.getAttribute('aria-pressed') === String(playing)) return;
     speaker.dataset.state = state;
     const action = playing ? '关闭音乐' : state === 'ready' ? '播放封面音乐' :
       state === 'pending' ? '正在加载音乐' : '开启音乐';
@@ -1275,7 +1343,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     save(mix);
   }
   function pressMusic() {
-    if (music.isPlaying()) setMusic(false);
+    if (music.isAnyPlaying()) setMusic(false);
     else {
       if (!music.wantsPlayback()) setMusic(true);
       music.unlock();
@@ -1305,6 +1373,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   cover.addEventListener('touchend', background, {passive:true});
   window.addEventListener('keydown', onKey);
   // 即使 HTML 恰好停在按钮和脚本之间，也不会露出尚无响应的控件。
+  $('startupRetry')?.remove();
   enter.hidden = speaker.hidden = false;
   document.addEventListener('visibilitychange', resume);
   document.addEventListener('DOMContentLoaded', () => {
@@ -1570,6 +1639,12 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const clampX = x => clamp(x, bounds.left, bounds.right);
   const clampY = y => clamp(y, bounds.top, bounds.bottom);
   const tickDown = seconds => seconds > 1 / FPS + 1e-8 ? seconds - 1 / FPS : 0;
+  // 每步自然回能、每点伤害的攻防回能分别为 40、137、105 个刻度。
+  // 每次结算都还原到 1/2000 点，避免满槽时的浮点尾差锁住整个反开窗口。
+  const energyScale = 2000;
+  const gainEnergy = (f, amount) => {
+    f.energy = Math.min(100, Math.round((f.energy + amount) * energyScale) / energyScale);
+  };
   const keys = ['attack', 's1', 's2', 'ult', 'dodge', 'special', 'guard'];
   const cooldowns = { s1: 7, s2: 9, ult: 8, dodge: 12, guard: 4 };
   const practiceCooldowns = { s1: 1.2, s2: 1.5, ult: 2.5, dodge: 1, guard: 1.2 };
@@ -1636,6 +1711,9 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   // 左右镜像累积的浮点尾差不同。容差用场地单位，椭圆在归一化前处理，避免误差随半径放大。
   const edgeEpsilon = 1e-8;
   const direction = (a, b) => Math.abs(b.x - a.x) > edgeEpsilon ? Math.sign(b.x - a.x) : a.face;
+  // 停驻的苍与赫都按当前施法者的位置判定正背，保留飞行时的原方向。
+  const effectDirection = (fx, f, v) =>
+    fx.kind === 'burst' || (fx.kind === 'well' && fx._frame >= fx._travel) ? direction(f, v) : fx.face;
   const inEllipse = (fx, dx, dy) =>
     (dx / (fx.rx + edgeEpsilon)) ** 2 + (dy / (fx.ry + edgeEpsilon)) ** 2 <= 1;
   const enterState = (f, kind, frames = 0, stage = 0) => {
@@ -1835,7 +1913,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       c.t = ++c._frame / FPS;
       if (c.t < c.duration) return;
       this.cinematic = null;
-      if (!c.clash) return;
+      // 直到第 48 帧也没反开，单人领域才成立。定格中的效果仍保留在第 0 帧。
+      if (!c.clash) {
+        this._emit('release', this.fighters[c.id], { move: 'ult', kind: c.hero ? 'storm' : 'nova' });
+        return;
+      }
       for (const f of this.fighters) {
         f.face = (f.id === 0 ? 1 : -1) * this._side;
         f.vx = -f.face * 655;
@@ -1902,7 +1984,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       if (!f.comboTime) f.combo = f._comboDamage = 0;
       f._hurtTime = tickDown(f._hurtTime);
       for (const key of ['s1', 's2', 'dodge', 'ult', 'guard']) f.cd[key] = tickDown(f.cd[key]);
-      f.energy = Math.min(100, f.energy + 1.2 / FPS);
+      gainEnergy(f, 1.2 / FPS);
       f.t = ++f._frame / FPS;
       if (f.state === 'air' || f.state === 'hit') {
         f.x = clampX(f.x + f.vx / FPS);
@@ -2110,11 +2192,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         const fx = this._spawn(f, 'well', x, f.y, 138, 203, 92, travel + 42);
         Object.assign(fx, { sx: x, sy: f.y, tx: dst, ty: f.y + clamp(v.y - f.y, -48, 48),
           travel: travel / FPS, _travel: travel });
+        this._emit('release', f, { move: 's1', kind: 'well' });
       } else if (f.state === 's1' && f.hero === 1) {
         if (n === 10 || (f.powered && (n === chargeFrames || n === 34))) {
           const volley = n === 10 ? 0 : n === chargeFrames ? 1 : 2;
           const y = f.y + [0, -42, 42][volley];
           this._spawn(f, 'slash', f.x + f.face * 130, y, 140, 100, 65, 48).volley = volley;
+          this._emit('release', f, { move: 's1', kind: 'slash', volley });
         }
       } else if (f.state === 's2' && f.hero === 0 && n === 12) {
         if (f.variant === 'purple') {
@@ -2125,8 +2209,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         } else {
           this._spawn(f, 'burst', f.x + f.face * 100, f.y, 142, 334, 112, 22);
         }
+        this._emit('release', f, { move: 's2', kind: 'burst' });
       } else if (f.state === 's2' && f.hero === 1 && n === 7) {
         this._spawn(f, 'rush', f.x + f.face * palm, f.y, 140, 55, 58, 29);
+        this._emit('release', f, { move: 's2', kind: 'rush' });
       } else if (f.state === 'special') {
         const spec = heroes[f.hero].moves.special;
         if (n !== spec.release) return;
@@ -2177,7 +2263,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         f.contact = fx.contact = n <= 21 && overlap && v.z <= fx.z;
         if (!fx.contact) return true;
       } else if (!overlap) return true;
-      let data, move, face = fx.face;
+      const face = effectDirection(fx, f, v);
+      let data, move;
       if (fx.kind === 'well') {
         const pulse = n - fx._travel;
         const collapse = fx.powered ? 50 : 34;
@@ -2189,8 +2276,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         }
       } else if (fx.kind === 'burst') {
         move = 's2';
-        // 判定中心稍向前移，但贴身命中仍将对手推离施法者。
-        face = direction(f, v);
         if (n >= 3 && n <= 9 && !fx._hits) {
           data = fx.variant === 'purple' ? { damage: variants.purple.damage, push: 1120, lift: 850, heavy: true } :
             { damage: 153, push: 970, lift: 770, heavy: true };
@@ -2250,8 +2335,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       f.comboTime = 1.15;
       f._comboDamage += damage;
       if (move === 's1' && f.hero === 1) f._pursuit = 45;
-      if (!fullCost) f.energy = Math.min(100, f.energy + damage * .0685);
-      v.energy = Math.min(100, v.energy + damage * .0525);
+      if (!fullCost) gainEnergy(f, damage * .0685);
+      gainEnergy(v, damage * .0525);
       v.hp = Math.max(this.mode === 'training' ? 1 : 0, v.hp - damage);
       v.flash = 5 / FPS;
       v._hurtTime = 2;
@@ -2349,7 +2434,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         const melee = other.state === 'attack' && !other._connected && other._frame < punches[other.stage - 1].active &&
           dist <= 268 && depth <= 78 && (f.x - other.x) * other.face > 0;
         const skill = other.state === 's2' && other._frame < 12 && depth < 90 && dist < (other.hero ? 570 : 408);
-        const incoming = this.effects.some(fx => fx.id !== f.id && fx.face === -forward && (
+        const incoming = this.effects.some(fx => fx.id !== f.id && effectDirection(fx, other, f) === -forward && (
           fx.kind === 'slash' && !fx._hits && (f.x - fx.x) * fx.face > 0 && Math.abs(fx.x - f.x) < 450 && Math.abs(fx.y - f.y) < 65 ||
           fx.kind === 'well' && Math.abs(fx.tx - f.x) < fx.rx && Math.abs(fx.ty - f.y) < fx.ry
         ));
@@ -4633,17 +4718,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
   const render = { well, burst, slash, rush, hollow, arrow, nova: ultimate, storm: ultimate };
 
-  function active(c, game, back, bursts) {
+  function active(c, game, back, fx, settled) {
     if (game.cinematic) return;
     c.save();
     c.lineJoin = 'round';
     if (back) {
       for (const f of game.effects) if (render[f.kind] === ultimate) atmosphere(c, f);
     }
-    for (const f of game.fighters) telegraph(c, f, back, game, bursts);
+    if (!settled) for (const f of game.fighters) telegraph(c, f, back, game, fx.bursts);
     for (const f of game.effects) {
       const draw = render[f.kind];
-      if (!draw) continue;
+      // 「捌」的突进跟随手掌，换成胜利或待机姿势时一同结束。
+      if (!draw || (settled && draw === rush)) continue;
       c.save();
       c.translate(f.x, f.y);
       c.scale(f.face, 1);
@@ -4651,6 +4737,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       c.restore();
     }
     c.restore();
+    if (!settled && fx.fist.length) fistStream(c, fx.fist, back);
   }
 
   class DuelFX {
@@ -4719,9 +4806,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
     }
 
-    back(c, game) {
-      active(c, game, true, this.bursts);
-      if (this.fist.length && !game.cinematic) fistStream(c, this.fist, true);
+    back(c, game, settled = false) {
+      active(c, game, true, this, settled);
       for (const b of this.bursts) {
         if (b.type !== 'hit' || (b.variant !== 'black' && b.move !== 'special')) continue;
         c.save();
@@ -4733,9 +4819,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
     }
 
-    front(c, game) {
-      active(c, game, false, this.bursts);
-      if (this.fist.length && !game.cinematic) fistStream(c, this.fist, false);
+    front(c, game, settled = false) {
+      active(c, game, false, this, settled);
       for (const b of this.bursts) {
         const p = paletteFor(b, b.move), u = b.age / b.life;
         c.save();
@@ -4880,7 +4965,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     for (const g of active) if (g.name === 'special' && g.hero === hero) cut(g);
   }
 
-  function play(name, hero = 0, intensity = 1, pan = 0) {
+  function play(name, hero = 0, intensity = 1, pan = 0, released = false) {
     if (name === 'attack') name = 'swing';
     if (!supported.has(name) || !audible() || (paused && !menu.has(name))) return;
     if (!context || context.state === 'closed') return;
@@ -4891,7 +4976,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const audio = context, now = audio.currentTime;
       // Collapse duplicate notifications but keep different players independent.
       for (const g of active) {
-        if (g.name === name && g.hero === hero && now - g.time < .022) return;
+        if (g.name === name && g.hero === hero && g.released === released && now - g.time < .022) return;
         if (name === 'start' || (name === 'clash' && g.name === 'ult')) cut(g);
       }
       if (active.size >= 10) cut(active.values().next().value);
@@ -4907,11 +4992,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         bus.connect(send);
         send.connect(room);
       }
-      group = { name, hero, volume, time: now, nodes: new Set() };
+      group = { name, hero, released, volume, time: now, nodes: new Set() };
       active.add(group);
 
-      // Envelope times are relative to the audio clock, including the freeze
-      // before a domain opens. An interrupted cue leaves no JavaScript timers.
+      // 只在引擎确认本段动作后启动相对音频时钟，起手不再预排出招或单人领域。
       function layer(node, signal, time, strength, len, attack) {
         const t = now + time, env = audio.createGain();
         const peak = t + attack, end = t + len;
@@ -5009,50 +5093,60 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           break;
         }
         case 's1':
-          if (red) { // A single thin cut breaks away at frame 10.
-            air(0, 620, 2270, .33, .2, .114);
-            tear(.104, 1.02);
-            air(.18, 1600, 240, .44, .33, .012);
-          } else { // Air draws in, then collapses into a moving pocket.
-            air(0, 134, 2710, .5, .237, .184, 1.8);
-            pulse(.185, 354, 73, .46, .181);
-            air(.184, 2830, 252, .6, .44, .011, 1.6);
-            air(.275, 780, 143, .78, .531, .11, 2);
-            air(.28, 362, 1730, .67, .269, .129, 9.5);
-            air(.41, 1690, 280, .73, .397, .038, 7.7);
+          if (!released) {
+            if (red) air(0, 620, 2270, .33, .2, .114);
+            else air(0, 134, 2710, .5, .237, .184, 1.8);
+          } else if (red) {
+            tear(0, 1.02);
+            air(.013, 1600, 240, .44, .33, .012);
+          } else {
+            pulse(0, 354, 73, .46, .181);
+            air(0, 2830, 252, .6, .44, .011, 1.6);
+            air(.075, 780, 143, .78, .531, .11, 2);
+            air(.08, 362, 1730, .67, .269, .129, 9.5);
+            air(.21, 1690, 280, .73, .397, .038, 7.7);
           }
           break;
         case 's2':
-          if (red) {
-            air(0, 240, 1020, .78, .36, .093);
-            tear(.049, .83);
-            tear(.174, .66);
-            tear(.282, .68);
-            tear(.395, .93);
+          if (!released) {
+            if (red) air(0, 240, 1020, .78, .36, .093);
+            else {
+              air(0, 2410, 206, .52, .205, .127);
+              pulse(.135, 414, 156, .17, .089, 'triangle');
+            }
+          } else if (red) {
+            tear(0, .83);
+            tear(.125, .66);
+            tear(.233, .68);
+            tear(.346, .93);
           } else {
-            air(0, 2410, 206, .52, .205, .127);
-            pulse(.135, 414, 156, .17, .089, 'triangle');
-            pressure(.2);
-            air(.203, 3620, 630, .54, .17);
-            grit(.23, 3);
+            pressure(0);
+            air(.003, 3620, 630, .54, .17);
+            grit(.03, 3);
           }
           break;
         case 'rush':
-          air(0, 490, 2640, .54, .185, .077);
-          tear(.05, .84);
-          air(.11, 1500, 190, .7, .352);
-          tear(.225, .59);
-          tear(.41, .96);
+          if (!released) {
+            air(0, 490, 2640, .54, .185, .077);
+            break;
+          }
+          tear(0, .84);
+          air(.06, 1500, 190, .7, .352);
+          tear(.175, .59);
+          tear(.36, .96);
           break;
         case 'purple':
-          air(0, 144, 2710, .55, .225, .16, 1.7);
-          air(.015, 3470, 350, .58, .21, .147);
-          air(.204, 4400, 430, .51, .21, .009);
-          pressure(.211, .95);
-          air(.243, 745, 2230, .49, .371, .092, 1.24);
-          air(.246, 3100, 297, .88, .524, .03, 8);
-          pulse(.349, 95, 41, .44, .44);
-          grit(.303, 5);
+          if (!released) {
+            air(0, 144, 2710, .55, .225, .16, 1.7);
+            air(.015, 3470, 350, .58, .21, .147);
+            break;
+          }
+          air(.004, 4400, 430, .51, .21, .009);
+          pressure(.011, .95);
+          air(.043, 745, 2230, .49, .371, .092, 1.24);
+          air(.046, 3100, 297, .88, .524, .03, 8);
+          pulse(.149, 95, 41, .44, .44);
+          grit(.103, 5);
           break;
         case 'blackflash':
           air(0, 4230, 650, .95, .071, .001);
@@ -5101,27 +5195,29 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           }
           break;
         case 'ult':
-          pulse(0, 163, 50, .56, .32);
-          air(0, 2800, 211, .55, .243, .003);
-          if (red) {
-            air(.082, 213, 1080, .53, .65, .508, 1.6);
-            tear(.31, .47);
-            tear(.49, .66);
-          } else {
-            air(.055, 152, 2540, .49, .681, .602, 2.2);
-            air(.176, 2500, 282, .57, .56, .498, 1.65);
+          if (!released) {
+            pulse(0, 163, 50, .56, .32);
+            air(0, 2800, 211, .55, .243, .003);
+            if (red) {
+              air(.082, 213, 1080, .53, .65, .508, 1.6);
+              tear(.31, .47);
+              tear(.49, .66);
+            } else {
+              air(.055, 152, 2540, .49, .681, .602, 2.2);
+              air(.176, 2500, 282, .57, .56, .498, 1.65);
+            }
+            break;
           }
-          // A quiet beat before both variants open at the same 0.8 s mark.
-          pressure(.8, 1.05);
+          pressure(0, 1.05);
           if (red) {
-            tear(.792, 1.11);
-            tear(.956, .74);
-            tear(1.076, .57);
-            grit(.87, 5, 1.21);
+            tear(0, 1.11);
+            tear(.156, .74);
+            tear(.276, .57);
+            grit(.07, 5, 1.21);
           } else {
-            air(.8, 3710, 187, .56, .55, .003, 1.36);
-            air(.861, 730, 108, .76, .779, .047, 1.65);
-            air(.887, 2480, 419, .72, .65, .063, 10);
+            air(0, 3710, 187, .56, .55, .003, 1.36);
+            air(.061, 730, 108, .76, .779, .047, 1.65);
+            air(.087, 2480, 419, .72, .65, .063, 10);
           }
           break;
         case 'clash':
@@ -5219,6 +5315,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   let speech = null, line = null, level = .9, generation = 0;
   let enabled = true, effectsOn = true, paused = false, pageHidden = false;
   let entering = false, pausedLine = null;
+  const speechStartMs = 800;
   const auditions = [0, 0];
   const clamp = n => Math.min(1, Math.max(0, n));
   const available = menu => unlocked && !pageHidden && !document.hidden && (!paused || menu);
@@ -5267,9 +5364,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     catch (_) { /* A caption failure must not break input or playback. */ }
   }
 
+  // 主线程繁忙时，播放事件或下一次出招可能比已到期的定时器先执行。
+  const overdue = clip => clip.startTimer != null && performance.now() >= clip.due + speechStartMs;
+  function clearStartTimer(clip) {
+    clearTimeout(clip.startTimer);
+    clip.startTimer = null;
+  }
+
   function end(clip, natural = false) {
     if (!live.delete(clip)) return;
     clearTimeout(clip.timer);
+    clearStartTimer(clip);
     if (clip.node) {
       clip.node.onended = null;
       if (!natural) {
@@ -5283,7 +5388,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const a = clip.audio;
       a.onplaying = a.onended = a.onerror = null;
       a.pause();
-      if (!a.error && a.readyState) {
+      if (clip.spoken && !clip.started) {
+        // 停掉尚在下载的口令，避免它继续占用带宽或留在复用队列中。
+        a.removeAttribute('src');
+        a.load();
+      } else if (!a.error && a.readyState) {
         a.currentTime = 0;
         if (idle.size >= 10) idle.delete(idle.keys().next().value);
         idle.set(clip.id, a);
@@ -5291,11 +5400,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     }
     if (clip === speech) {
       speech = null;
-      if (!natural && clip.started) {
-        if (entering) window.DuelMusic?.duck?.(0);
-        notify(clip, 0);
-      }
-      if (natural) clip.next?.();
+      if (!natural && clip.started) notify(clip, 0);
+      if (natural && clip.started) clip.next?.();
     }
   }
 
@@ -5349,6 +5455,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
   function announce(clip, duration) {
     if (!live.has(clip) || clip.started) return;
+    if (overdue(clip)) return end(clip);
+    clearStartTimer(clip);
     clip.started = true;
     notify(clip, Number.isFinite(duration) && duration > 0 ? duration : 1);
   }
@@ -5358,6 +5466,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if (!live.has(clip)) return;
     const run = () => {
       if (!live.has(clip)) return;
+      if (overdue(clip)) return end(clip);
       try {
         const a = clip.audio = idle.get(clip.id) || new Audio(files[clip.id]);
         idle.delete(clip.id);
@@ -5382,7 +5491,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       if (context.state !== 'running') await context.resume();
       if (!live.has(clip)) return;
       const delay = (clip.due - performance.now()) / 1000;
-      if (delay < (clip.spoken ? -.8 : -.18)) return end(clip);
+      if (delay < (clip.spoken ? -speechStartMs / 1000 : -.18)) return end(clip);
       const node = clip.node = context.createBufferSource();
       const gain = clip.gain = context.createGain();
       node.buffer = data;
@@ -5402,6 +5511,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
       node.start(clip.begin, clip.offset || 0);
       if (clip.spoken) {
+        clearStartTimer(clip);
         const remaining = data.duration - clip.offset;
         if (delay > 0) clip.timer = setTimeout(() => announce(clip, remaining), delay * 1000);
         else announce(clip, remaining);
@@ -5412,12 +5522,17 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   function schedule(clip, delay) {
     clip.due = performance.now() + delay * 1000;
     live.add(clip);
+    // 战斗台词从预定起播时刻算起，超时即让出通道。入场续播、试听和胜利台词另有时序。
+    if (clip.spoken && !entering && clip.priority < 4) {
+      clip.startTimer = setTimeout(() => end(clip), delay * 1000 + speechStartMs);
+    }
     if (context && context.state !== 'closed') buffered(clip);
     else native(clip);
   }
 
   function speak(id, hero, priority, delay = 0, next, offset = 0) {
     if (!enabled || !level || !available(priority === 4)) return false;
+    if (speech && overdue(speech)) end(speech);
     if (speech) {
       // A new solo domain may cut off the previous title even if the native
       // player's ended event trails the last sample. A counter never gets here.
@@ -5441,19 +5556,34 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     schedule({ id, power, pan, group }, delay);
   }
 
-  function domain(hero, pan) {
+  // 起句结束和单方展开都要等到。画面卡顿时音频时钟可能先走完起句。
+  let domainTitle = null;
+  function sayDomainName() {
+    if (domainTitle?.token !== generation || !domainTitle.ended || !domainTitle.open) return;
+    domainTitle = null;
+    speak('GD2', 0, 3);
+  }
+
+  function domain(hero) {
     const token = ++generation;
     clear(v => !v.spoken);
+    if (hero) return speak('SV01', hero, 3);
+    const title = domainTitle = { token, ended: false, open: false };
+    speak('GD1', hero, 3, 0, () => {
+      title.ended = true;
+      sayDomainName();
+    });
+  }
+
+  function openDomain(hero, pan) {
     if (hero) {
-      speak('SV01', hero, 3);
-      fx('SD1', .14, .77, pan, 'domain');
-      fx('SF02', .39, .955, pan, 'domain');
-    } else {
-      speak('GD1', hero, 3, 0, () => {
-        if (generation === token) speak('GD2', hero, 3);
-      });
+      fx('SD1', .14, 0, pan, 'domain');
+      fx('SF02', .39, .155, pan, 'domain');
+    } else if (domainTitle) {
+      domainTitle.open = true;
+      sayDomainName();
     }
-    fx('FX09', .34, .76, 0, 'domain');
+    fx('FX09', .34, 0, 0, 'domain');
   }
 
   function stopCharge(hero, interrupted = true) {
@@ -5500,31 +5630,33 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if (type === 'ko') for (const h of charging) stopCharge(h);
     if (move === 'special') return special(type, hero, pan);
     if (type === 'cast') {
-      if (move === 'ult' && !e.clash) domain(hero, pan);
+      if (move === 'ult' && !e.clash) domain(hero);
       if (move === 'dodge') fx('FX06', .37, 0, pan);
       if (move === 's1') {
         speak(hero ? 'SV02' : 'GB2', hero, 2);
-        if (hero) fx('SF03', .42, .11, pan);
-        else fx('FX04', .34, .04, pan, 'pull');
+        if (!hero) fx('FX04', .34, .04, pan, 'pull');
       }
-      if (move === 's2') {
-        if (hero) {
-          fx('SF01', .71, .052, pan);
-          if (variant === 'pursuit') fx('SF06', .31, .01, pan);
-        } else if (variant === 'purple') {
+      if (move === 's2' && !hero) {
+        if (variant === 'purple') {
           clear(v => v.group === 'pull');
           fx('FX03', .45, .033, pan);
-          fx('GF03', .57, .17, pan);
         } else {
           fx('GF01', .29, 0, pan);
-          fx('GF02', .59, .122, pan);
         }
       }
+    } else if (type === 'release') {
+      if (move === 'ult') openDomain(hero, pan);
+      if (e.kind === 'slash') fx('SF03', [.42, .53, .47][e.volley], 0, pan);
+      if (e.kind === 'rush') {
+        fx('SF01', .71, 0, pan);
+        if (variant === 'pursuit') fx('SF06', .31, .01, pan);
+      }
+      if (e.kind === 'burst') {
+        if (variant === 'purple') fx('GF03', .57, 0, pan);
+        else fx('GF02', .59, 0, pan);
+      }
     } else if (type === 'empower') {
-      if (hero) {
-        fx('SF03', .53, 0, pan);
-        fx('SF03', .47, 7 / 60, pan);
-      } else fx('FX05', .37, 0, pan, 'pull');
+      if (!hero) fx('FX05', .37, 0, pan, 'pull');
     } else if (type === 'hit') {
       if (variant === 'black') {
         fx('XF01', .69, 0, pan);
@@ -5659,10 +5791,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const images = new Map();
   const sheets = {};
   const edits = {};
-  const editState = key => edits[key] ??= {version: 0};
-  const profiles = [{name:'', flip:false}, {name:'', flip:false}];
+  const editState = key => edits[key] ??= {sequence: 0, revision: 0};
+  const emptyProfiles = () => [{name:'', flip:false}, {name:'', flip:false}];
+  const profiles = emptyProfiles();
+  const profileEdits = profiles.map(() => ({}));
   const name = i => profiles[i].name || Duel.HEROES[i].name;
   const image = key => images.get(key)?.[0];
+  // 编辑器会暂停主场景。只在实际显示内容发生变化时通知它补画。
+  const changed = () => document.dispatchEvent(new Event('duelartchange'));
   let db;
   const storage = new Promise(resolve => {
     try {
@@ -5676,7 +5812,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       };
     } catch { resolve(); }
   });
-  async function write(change) {
+  // 跨页编辑共用一个对象库，读取最新值、合并改动和提交必须在同一笔读写事务中。
+  async function updateRecord(key, fallback, change) {
     if (!await storage) return false;
     try {
       const transaction = db.transaction('pictures', 'readwrite');
@@ -5684,26 +5821,50 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         transaction.oncomplete = () => resolve(true);
         transaction.onabort = () => resolve(false);
       });
-      try { change(transaction.objectStore('pictures')); }
-      catch { transaction.abort(); }
+      const store = transaction.objectStore('pictures');
+      const request = store.get(key);
+      request.onsuccess = () => {
+        try {
+          const record = request.result ?? fallback;
+          if (change(record, store) === false) transaction.abort();
+          else store.put(record, key);
+        } catch { transaction.abort(); }
+      };
       return saved;
     } catch { return false; }
   }
-  function savePicture(key, {files, grid}) {
-    // 保留旧库的 sheets 格式。每次只改本动作，别的动作可能有仅在本页生效的切帧。
-    return write(store => {
+  function profileInfo(id) {
+    // 写入完成时编辑器可能已经关闭、切换角色或重新打开。
+    const notice = document.getElementById('profileInfo');
+    if (notice?.dataset.part !== id) return;
+    const state = profileEdits[id];
+    const fields = [state?.name?.failed && '称呼', state?.flip?.failed && '朝向'].filter(Boolean);
+    const message = fields.length ? fields.join('、') + '未能保存，本次更改只在当前页面生效。' : '';
+    if (notice.textContent !== message) notice.textContent = message;
+  }
+  async function editProfile(id, field, value) {
+    profiles[id][field] = value;
+    changed();
+    // 按角色和字段分别记住最近一次写入，旧回调不能覆盖新结果。
+    const state = profileEdits[id][field] ??= {sequence: 0};
+    const sequence = ++state.sequence;
+    const saved = await updateRecord('profiles', emptyProfiles(), stored => { stored[id][field] = value; });
+    if (sequence !== state.sequence) return;
+    state.failed = !saved;
+    profileInfo(id);
+  }
+  async function savePicture(key, files) {
+    // 老存档默认版本 0。移除也递增并保留版本，防止删后再载入时旧页的切帧又能写回。
+    let revision;
+    const saved = await updateRecord('sheets', {}, (stored, store) => {
       if (files === null) store.delete(key);
-      else if (files) store.put(files, key);
-      const request = store.get('sheets');
-      request.onsuccess = () => {
-        try {
-          const stored = request.result || {};
-          if (grid) stored[key] = grid;
-          else delete stored[key];
-          store.put(stored, 'sheets');
-        } catch { store.transaction.abort(); }
-      };
+      else store.put(files, key);
+      delete stored[key];
+      const revisions = stored._revisions ??= {};
+      revision = revisions[key] = (revisions[key] || 0) + 1;
     });
+    if (saved) editState(key).revision = revision;
+    return saved;
   }
   function decode(blob) {
     return new Promise((resolve, reject) => {
@@ -5715,18 +5876,33 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   async function restore() {
     if (!await storage) return;
-    const req = db.transaction('pictures').objectStore('pictures').openCursor();
+    const store = db.transaction('pictures').objectStore('pictures');
+    // 在图片解码前读同一快照的版本号和切帧。
+    const metadata = store.get('sheets');
+    metadata.onsuccess = () => {
+      const {_revisions = {}, ...grids} = metadata.result || {};
+      for (const [slot, revision] of Object.entries(_revisions)) {
+        if (!edits[slot]?.pictureSaved) editState(slot).revision = revision;
+      }
+      for (const [slot, grid] of Object.entries(grids)) {
+        if (!edits[slot]?.pictureSaved && !sheets[slot]) sheets[slot] = grid;
+      }
+      changed();
+    };
+    const req = store.openCursor();
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) return;
       const key = cursor.key;
-      if (key === 'profiles') cursor.value.forEach((data, i) => Object.assign(profiles[i],data));
-      else if (key === 'sheets') {
-        for (const [slot, grid] of Object.entries(cursor.value)) {
-          if (!edits[slot]?.pictureSaved && !sheets[slot]) sheets[slot] = grid;
-        }
-      } else Promise.all(cursor.value.map(decode)).then(pics => {
-        if (!images.has(key)) images.set(key, pics);
+      if (key === 'profiles') {
+        cursor.value.forEach((data, i) => {
+          for (const field of ['name', 'flip']) {
+            if (!profileEdits[i][field] && field in data) profiles[i][field] = data[field];
+          }
+        });
+        changed();
+      } else if (key !== 'sheets') Promise.all(cursor.value.map(decode)).then(pics => {
+        if (!images.has(key)) { images.set(key, pics); changed(); }
       }).catch(() => {});
       cursor.continue();
     };
@@ -5766,9 +5942,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <button data-part="bg">场景</button><button data-part="0">蓝方</button><button data-part="1">红方</button>
       </div>
       <div id="character" hidden>
-        <label>称呼 <input id="charName" maxlength="9" placeholder="选填" autocomplete="off"></label>
-        <label><input type="checkbox" id="flip">原图面朝左</label>
+        <label>称呼 <input id="charName" maxlength="9" placeholder="选填" autocomplete="off" aria-describedby="profileInfo"></label>
+        <label><input type="checkbox" id="flip" aria-describedby="profileInfo">原图面朝左</label>
       </div>
+      <p id="profileInfo" role="status"></p>
       <div id="picture">
         <canvas width="304" height="206"></canvas>
         <div>
@@ -5819,7 +5996,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       $('length').value=grid?.length||0;
     }
     function storageInfo() {
-      $('storageInfo').textContent=edits[key()]?.failed ? '浏览器未能保存，本次更改只在当前页面生效。' :
+      const state = edits[key()];
+      $('profileInfo').dataset.part = part;
+      profileInfo(part);
+      $('storageInfo').textContent=state?.conflict ? '其他页面已更换或移除图片，切帧未保存。请重新加载后再编辑。' :
+        state?.failed ? '图片或切帧未能保存，本次更改只在当前页面生效。' :
         db ? '图片只保存在这个浏览器中。没有对应动作时会沿用待机图。' : '当前浏览器仅在本页保留已载入的图片。';
     }
     async function editGrid() {
@@ -5829,12 +6010,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const start=int('first',1,cols*rows);
       const grid={cols,rows,start,length:int('length',0,cols*rows-start+1)};
       sheets[k]=grid;
+      changed();
       setGrid(grid);drawPreview(true);
       // 替换尚未提交时先等结果。临时图片的切帧不能写到库里留存的旧图上。
       if (state.pictureSaved && !await state.pictureSaved) return;
       if (sheets[k] !== grid) return;
-      const saved = await savePicture(k, {grid});
+      const revision = state.revision;
+      let conflict = false;
+      const saved = await updateRecord('sheets', {}, stored => {
+        if ((stored._revisions?.[k] || 0) !== revision) {
+          conflict = true;
+          return false;
+        }
+        stored[k] = grid;
+      });
       if (sheets[k] !== grid) return;
+      state.conflict = conflict;
       state.failed = !saved;
       if (body.contains(canvas) && key() === k) storageInfo();
     }
@@ -5860,12 +6051,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       storageInfo();
     }
     async function replace(k, files) {
-      const state = editState(k), version = ++state.version;
+      const state = editState(k), sequence = ++state.sequence;
       const pics = files ? await Promise.all(files.map(decode)) : [];
-      if (state.version !== version) return;
+      if (state.sequence !== sequence) return;
       delete sheets[k];
       images.set(k, pics);
-      state.pictureSaved = savePicture(k, {files});
+      changed();
+      state.conflict = false;
+      state.pictureSaved = savePicture(k, files);
       const saved = await state.pictureSaved;
       if (images.get(k) !== pics) return;
       state.failed = !saved;
@@ -5877,10 +6070,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     $('pose').onchange=update;
     $('scrub').oninput=()=>drawPreview(false);
     for(const id of ['cols','rows','first','length']) $(id).onchange=editGrid;
-    $('charName').oninput=$('flip').onchange=()=>{
-      profiles[part]={name:$('charName').value.trim(),flip:$('flip').checked};
-      write(store => store.put(profiles, 'profiles'));
-    };
+    $('charName').oninput=()=>editProfile(part, 'name', $('charName').value.trim());
+    $('flip').onchange=()=>editProfile(part, 'flip', $('flip').checked);
     $('choose').onclick=()=>$('files').click();
     $('files').onchange=async e=>{
       const files=Array.from(e.target.files).sort((a,b)=>a.name.localeCompare(b.name,'zh-CN',{numeric:true}));
@@ -5940,6 +6131,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     const image = await DuelCover.loadImage(path, full => {
       images.set(key, full);
       revision++;
+      document.dispatchEvent(new Event('duelartchange'));
     });
     images.set(key, image);
   });
@@ -6289,13 +6481,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   class Street {
     constructor(area='stage',reduced=false) {
       this.area=Object.hasOwn(decks,area)?area:'stage';
+      this.useCustomBackground=true;
       this.reduced=reduced; this.ruined=false;
       this.blast=0; this.dust=[]; this.rocks=[]; this.scars=[]; this.seq=0;
     }
     get plate(){return this.area+(this.ruined?'Ruins':'');}
+    get background(){return this.useCustomBackground?DuelMedia.image('bg'):undefined;}
     get split(){return decks[this.area].split;}
     impact(e,game) {
-      if(DuelMedia.image('bg'))return;
+      if(this.background)return;
       const hit=e.type==='hit', clash=e.type==='clashEnd', land=e.type==='land';
       const major=clash||hit&&(e.variant==='purple'||e.move==='special'||e.move==='ult'&&e.heavy);
       const lightSlash=hit&&e.hero&&e.move==='s1';
@@ -6819,8 +7013,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     }
     render(game,{lobby,clean=false}) {
       const c=this.c,H=this.H,w=1600,r=this.r, off=this.off;
-      const scene=DuelMedia.image('bg');
-      // 同一地点的小图升级后重绘底图，保留当前视角与战损。自定义背景优先。
+      const scene=this.street.background;
+      // 同一地点的小图升级后重绘底图，保留当前视角与战损。与街道命中逻辑共用背景选择。
       const plate=scene?null:ShukuArt.get(this.street.plate);
       if(this.bgKey!==this.street.plate||this.bgImg!==scene||this.bgPlate!==plate){
         this.bgKey=this.street.plate;this.bgImg=scene;this.bgPlate=plate;
@@ -6844,12 +7038,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       }
       if(!scene&&!this.reduced)drifting(c,this.time);
       if(lobby&&!clean) versus(c,800,426,1);
+      // 角色和附着在招式上的特效同帧收招。已经发出的弹道和命中火花按各自寿命继续画。
+      const settled=game.winner!==null&&this.finishTime>.52;
       const actors=game.fighters.map(f=>{
         if(game.winner===null)return (f.state==='hit'||f.state==='air')?{...f,reaction:this.reaction[f.id]}:f;
         // 结算只影响渲染，碰撞、血量和胜负已在最后一击时锁定。
         const t=this.finishTime;
-        if(f.id===game.winner&&t>.52)return {...f,state:'victory',z:0};
-        if(f.hp>0)return t>.52?{...f,state:'idle',z:0}:f;
+        if(f.id===game.winner&&settled)return {...f,state:'victory',z:0};
+        if(f.hp>0)return settled?{...f,state:'idle',z:0}:f;
         const u=clamp((t-.085)/.435);
         return {...f,reaction:this.reaction[f.id],t,state:u===0?'hit':u<1?'air':'ko',
           x:clamp(f.x-f.face*138*u*(2-u),88,1512),
@@ -6865,15 +7061,15 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       });
       for (const f of actors)floorShadow(c,f,this.time,clean);
       if(!clean){
-        this.fx.back(c,game);
-        for (const p of this.traces){
+        this.fx.back(c,game,settled);
+        if(!settled)for (const p of this.traces){
           c.save(); c.globalAlpha=(1-p.t/p.life)*.42; DuelMotion.draw(c,p.f,this.time,true); c.restore();
         }
       }
       for(const f of actors)DuelMotion.draw(c,f,this.time);
       // 入场镜头直接沿用对战场景，角色站定后再显出计时和操作提示。
       if(clean){c.restore();return;}
-      this.fx.front(c,game);
+      this.fx.front(c,game,settled);
       for(const p of this.numbers){
         const u=p.t/.6; c.save();c.globalAlpha=clamp((1-u)*3);
         const block=p.type==='block';
@@ -6998,7 +7194,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     scene.resize(900,.75,0);
     function reset(){
       const [key,,,gap]=lesson;
-      scene.reset(key==='stage'||key==='west'?key:area);
+      const streetLesson=key==='stage'||key==='west';
+      scene.reset(streetLesson?key:area);
+      // 两节街景课展示指定地点的战损，不改玩家保存的背景或已暂停的主场景。
+      scene.street.useCustomBackground=!streetLesson;
       scene.fx=new DuelFX();
       game=new Duel({hero:Number(who.value),mode:'local',seed:7});
       const [a,b]=game.fighters;
@@ -7620,6 +7819,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const stages={stage:'新宿大铁桥',west:'新宿警署前'};
   let options={mode:'cpu',hero:0,difficulty:'normal',area:'stage',intro:true}, game, phase='cover', page='';
   let stats, timer=0, lastTime=0,accumulator=0;
+  let framePending=false;
   let entrance=null, entryReady=false, previewSettings=null;
   let assetsReady=false, skipQueued=false, rotated;
   let noticeTime=0, btns={}, H=900, artRevision=0;
@@ -7642,9 +7842,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   voice?.onLine(({hero,text,seconds})=>{
     clearCaption();
-    if(!(seconds>0))return;
-    music.duck(seconds);
-    if(!subtitles||!text)return;
+    music.duck(seconds,'voice');
+    if(!(seconds>0)||!subtitles||!text)return;
     const el=panel.open?$('voicePreview'):$('dialogue');
     if(!el)return;
     el.hidden=false; el.dataset.hero=hero;
@@ -7698,6 +7897,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     root.classList.toggle('compact',H<930);
     ctx.resize(H,Math.min(1.5,scale*devicePixelRatio,Math.sqrt(3400000/(1600*H))),safe);
     if(entrance&&panel.open)entrance.paint();
+    else refreshPaused();
     updateFull();
   }
   function updateFull(){
@@ -7736,6 +7936,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   function toggleSound(){
     enabled=!enabled; sound.enable(enabled); voice?.effects(enabled); sound.play('ui');
+    if(!enabled)music.duck(0,'effects');
     audioStatus();saveAudio();
   }
   function toggleMusic(on=!musicOn){
@@ -7747,6 +7948,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   function musicPanel(){
     if(phase==='end')return;
+    if(phase==='fight')music.duck(0,'effects');
     show('配乐、语音与音效','music',`
       <div id="trackHead"><span id="disc">${svg('note')}</span><div><b id="playing"></b><p id="author"></p></div></div>
       <div class="row" id="mixToggles"><button id="musicToggle"></button><button id="fxToggle"></button></div>
@@ -7929,7 +8131,11 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     // 封面上的同一次空格可能已被 opening.js 用来进场，不能顺带跳过片头。
     if(!game||phase==='cover'||e.defaultPrevented||e.ctrlKey||e.metaKey||e.altKey)return;
     const code=e.code;
-    if(!e.repeat&&e.target instanceof HTMLButtonElement&&(code==='Space'||code==='Enter'))unlockAudio();
+    if(e.target instanceof HTMLButtonElement&&(code==='Space'||code==='Enter')){
+      // 暂停会把焦点移到「继续」。拦住从格挡延续来的重复按键，避免松手时触发点击。
+      if(e.repeat){e.preventDefault();return;}
+      unlockAudio();
+    }
     if(panel.open) {
       if(code==='Escape'){ e.preventDefault(); if(!e.repeat)closePage(); }
       return;
@@ -7991,6 +8197,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   }
   function resetMatch(config=options,drill='') {
     voice?.stop(); clearCaption(); entrance=null;
+    music.duck(0);
     ctx.reset(config.area); ctx.fx=new DuelFX();
     game=new Duel({...config,domainDrill:drill==='domain',guardDrill:drill==='guard'});
     clearInput(); timer=0; noticeTime=0; stats={max:[0,0]};
@@ -8023,10 +8230,18 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     if(options.mode!=='training'){timer=.65;$('callout').textContent='开 战';$('callout').hidden=false;}
     lastTime=performance.now();accumulator=0;
   }
+  function updateSkipButton(waiting) {
+    const text=waiting?DuelOpening.waitText:'跳过';
+    if($('skipText').textContent===text)return;
+    const retry=waiting&&DuelOpening.stalled;
+    $('skipText').textContent=text;
+    $('skipIntro').toggleAttribute('data-retry',retry);
+    $('skipIntro').title=retry?'重新加载游戏':'跳过入场 · 空格 / Enter';
+  }
   function enter(draft=null) {
     previewSettings=draft;
     skipQueued=false;
-    $('skipText').textContent='跳过';
+    updateSkipButton(false);
     phase='intro'; renderMode();playMusic();
     entrance=new DuelEntrance(ctx,game,cue=>voice?.entrance(cue));
     entrance.advance(0); entrance.paint();
@@ -8035,7 +8250,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   function finishIntro() {
     if(phase!=='intro')return;
     if(!assetsReady) {
-      if(DuelOpening.stalled)return location.reload();
       // 片头已经跳过，停止其台词和自动配乐，给对战图让出带宽。手选曲跨场景保留。
       if(panel.open)dismiss();
       skipQueued=true;
@@ -8054,25 +8268,31 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   function startOnInput(){
     if(phase==='lobby')begin();
   }
+  function duckEffect(seconds) {
+    if(enabled)music.duck(seconds);
+  }
   function event(e) {
     ctx.fx.event(e,game); ctx.event(e,game);
     voice?.event(e,game);
-    if(e.type==='launch'&&e.move==='special')music.duck(.91);
+    if(e.type==='launch'&&e.move==='special')duckEffect(.91);
     const pan=(e.x/800-1)*.57;
-    if(e.type==='clash'){music.duck(1.3);sound.play('clash');}
+    if(e.type==='clash'){duckEffect(1.3);sound.play('clash');}
     if(e.type==='land')sound.play('land',e.hero,.65,pan);
-    if(e.type==='cast'&&!e.clash){
+    // 追加飞斩各有独立录音，合成的起手与首刀声只放一次。
+    if((e.type==='cast'&&!e.clash)||(e.type==='release'&&!e.volley)){
       const kind=e.variant==='purple'?'purple':e.variant==='pursuit'?'rush':e.move;
-      if(kind==='ult'||kind==='purple')music.duck(kind==='ult'?1.6:.8);
-      sound.play(kind,e.hero,e.move==='attack' ? .7 : 1,pan);
+      const released=e.type==='release';
+      if(kind==='ult'&&!released)duckEffect(1.6);
+      if(kind==='purple'&&released)duckEffect(.8);
+      sound.play(kind,e.hero,e.move==='attack' ? .7 : 1,pan,released);
     }
     if(e.type==='hit'){
       stats.max[e.id]=Math.max(stats.max[e.id],e.combo);
-      if(e.variant==='black')music.duck(.55);
+      if(e.variant==='black')duckEffect(.55);
       sound.play(e.variant==='black'?'blackflash':e.heavy?'heavy':'hit',e.hero,e.move==='attack'||e.heavy?1:.72,pan);
     }
     if(e.type==='ko'){
-      music.duck(.95);sound.play('ko');
+      duckEffect(.95);sound.play('ko');
       phase='end';clearInput(); timer=1.58;
       $('callout').textContent=e.reason==='time'?'时间到':'K.O.';
       $('callout').hidden=false;renderMode();
@@ -8098,13 +8318,22 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     }
     ctx.fx.step(STEP,game); ctx.step(STEP,game);
   }
+  function requestFrame() {
+    if(framePending)return;
+    framePending=true;
+    requestAnimationFrame(loop);
+  }
+  function refreshPaused() {
+    if(panel.open&&phase!=='intro'&&!studySession)requestFrame();
+  }
   function loop(now) {
+    framePending=false;
     // 点击事件可能晚于这一帧的时间戳，不能把刚设置的起始时刻往回拨。
     now=Math.max(now,lastTime);
     const dt=(now-lastTime)/1000;lastTime=now;
     if(phase==='cover'){
       DuelOpening.status();
-      requestAnimationFrame(loop);return;
+      requestFrame();return;
     }
     if(phase==='intro'){
       if(!panel.open){
@@ -8117,16 +8346,14 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         }
         else if(entrance.advance(assetsReady?dt:Math.min(dt,hold-entrance.t)))finishIntro();
         else entrance.paint();
-        if(!assetsReady&&(skipQueued||entrance.t>=hold)){
-          const text=DuelOpening.waitText;
-          if($('skipText').textContent!==text)$('skipText').textContent=text;
-        }
+        if(phase==='intro')updateSkipButton(!assetsReady&&(skipQueued||entrance.t>=hold));
       }
       if(phase==='intro'){
         if(noticeTime>0&&!panel.open&&(noticeTime-=dt)<=0)$('notice').hidden=true;
-        requestAnimationFrame(loop);return;
+        if(!panel.open)requestFrame();
+        return;
       }
-    }else{
+    }else if(!panel.open){
       accumulator+=Math.min(.12,dt);
       while(accumulator>=STEP) {tick(); accumulator-=STEP;}
     }
@@ -8134,15 +8361,20 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       ctx.render(game,{lobby:phase==='lobby'});
       updateControls();
     }
-    requestAnimationFrame(loop);
+    // 静止面板只保留最后一帧。变更画幅或素材时补画，恢复时再启动连续帧。
+    if(!panel.open)requestFrame();
   }
   function dismiss(){
     studySession?.stop();studySession=null;
     clearCaption();
-    if(panel.open)panel.close();
+    if(panel.open){
+      panel.close();
+      DuelViewport.refresh();
+    }
     page=''; clearInput(); document.activeElement?.blur();
     sound.pause(false);music.pause(false);voice?.pause(false);
     lastTime=performance.now();accumulator=0;
+    requestFrame();
   }
   function closePage() {
     if(page==='result')return;
@@ -8154,6 +8386,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     dismiss();
   }
   function show(title,kind,html){
+    if(studySession)requestFrame();
     studySession?.stop();studySession=null;
     sound.pause(true);music.pause((phase==='fight'||phase==='intro')&&kind!=='music');voice?.pause(true);clearCaption();
     clearInput(); page=panel.dataset.view=kind;
@@ -8336,40 +8569,51 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     $('moveA').onclick=()=>list(0);$('moveB').onclick=()=>list(1);list(initial===1-options.hero?1:0);
     $('back').onclick=closePage;
   }
-  // 推摇杆或按住招式时，第二指抬起不一定产生 click。只为非主触点补上激活。
-  function bindTool(id,action) {
-    const button=$(id);
-    let secondaryId=null;
-    button.onpointerdown=e=>{
-      secondaryId=null;
-      if(e.pointerType!=='touch'||e.isPrimary||e.button!==0||phase!=='fight'||panel.open)return;
-      e.preventDefault();
-      button.setPointerCapture(e.pointerId);
-      toolTouches.set(e.pointerId,button);
-      secondaryId=e.pointerId;
-    };
-    button.onpointercancel=button.onlostpointercapture=e=>toolTouches.delete(e.pointerId);
-    button.onpointerup=e=>{
-      if(toolTouches.get(e.pointerId)!==button)return;
-      toolTouches.delete(e.pointerId);
-      if(phase==='fight'&&!panel.open&&button.contains(document.elementFromPoint(e.clientX,e.clientY)))action();
-    };
-    button.onclick=e=>{
-      // 有的浏览器仍会补发点击。键盘和辅助功能的激活不带点击次数。
-      if(e.detail&&secondaryId!==null&&(e.pointerId==null||e.pointerId===secondaryId))return;
-      action();
-    };
+  // 左手未抬起时，第二指可能只有指针事件。对战工具和暂停后动态换页的按钮共用这条路径。
+  let secondaryId=null;
+  document.addEventListener('pointerdown',e=>{
+    secondaryId=null;
+    if(phase!=='fight'||e.pointerType!=='touch'||e.isPrimary||e.button!==0)return;
+    const button=e.target.closest(panel.open?'#panel button':'#tools button, #practice button');
+    if(!button||button.disabled)return;
+    if(!panel.open)e.preventDefault(); // 弹窗保留原生滚动，开始滚动时会收到 pointercancel。
+    button.setPointerCapture(e.pointerId);
+    toolTouches.set(e.pointerId,button);
+    secondaryId=e.pointerId;
+  });
+  function releaseTool(e) {
+    const button=toolTouches.get(e.pointerId);
+    if(!button)return;
+    const inside=button.contains(document.elementFromPoint(e.clientX,e.clientY));
+    if(e.type==='pointermove'&&inside)return;
+    toolTouches.delete(e.pointerId);
+    if(e.type==='pointerup'&&inside)button.click();
   }
+  document.addEventListener('pointermove',releaseTool);
+  document.addEventListener('pointerup',releaseTool);
+  document.addEventListener('pointercancel',e=>toolTouches.delete(e.pointerId));
+  document.addEventListener('lostpointercapture',e=>toolTouches.delete(e.pointerId));
+  // 弹窗可能已关闭，浏览器补发的同次点击也不能穿透到下层。键盘和辅助功能的点击次数为零。
+  document.addEventListener('click',e=>{
+    if(e.detail&&secondaryId!==null&&(e.pointerId==null||e.pointerId===secondaryId)){
+      e.preventDefault();e.stopImmediatePropagation();
+    }
+  },true);
   panel.oncancel=e=>{e.preventDefault();closePage();};
   $('close').onclick=closePage;
   $('backCover').onclick=showCover;
-  $('pauseIntro').onclick=pause;$('skipIntro').onclick=finishIntro;
+  $('pauseIntro').onclick=pause;
+  $('skipIntro').onclick=e=>{
+    // 仅明确点到「重试」且传输仍未恢复时重载。暂停菜单和跳过快捷键始终保留原请求。
+    if(e.currentTarget.hasAttribute('data-retry')&&DuelOpening.stalled&&!assetsReady)return location.reload();
+    finishIntro();
+  };
   $('go').onclick=()=>begin(); $('setup').onclick=()=>settings(); $('manual').onclick=guide;
-  bindTool('sound',toggleSound);bindTool('music',musicPanel);bindTool('full',toggleFull);
+  $('sound').onclick=toggleSound; $('music').onclick=musicPanel; $('full').onclick=toggleFull;
   $('materials').onclick=media;
-  bindTool('pause',pause);bindTool('showGuide',guide);
-  bindTool('resetPractice',()=>begin(false));
-  bindTool('guardPractice',()=>begin(false,'guard'));bindTool('clashPractice',()=>begin(false,'domain'));
+  $('pause').onclick=pause; $('showGuide').onclick=guide;
+  $('resetPractice').onclick=()=>begin(false);
+  $('guardPractice').onclick=()=>begin(false,'guard'); $('clashPractice').onclick=()=>begin(false,'domain');
   document.addEventListener('fullscreenchange',updateFull);
   window.addEventListener('keydown',onKey);
   window.addEventListener('keyup',e=>held.delete(e.code));
@@ -8386,6 +8630,8 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   const onInactive=()=>{clearInput(); if((phase==='fight'||phase==='intro')&&!panel.open)pause();};
   document.addEventListener('visibilitychange',()=>{if(document.hidden)onInactive();});
   window.addEventListener('blur',onInactive);
+  document.addEventListener('duelartchange',refreshPaused);
+  $('arena').addEventListener('contextrestored',refreshPaused);
   DuelViewport.onChange(resize);
   resize();
   voice?.enable(voiceOn);voice?.effects(enabled);voice?.volume(voiceVolume/100);
@@ -8395,7 +8641,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
   DuelOpening.connect({openGame, showCover, toggleMusic, toggleFull, unlockAudio});
   DuelCover.ready.then(async()=>{
     prepareNextTrack();
-    requestAnimationFrame(loop);
+    requestFrame();
     const intro=window.EntryArt?.ready?.catch(()=>['intro']).then(missing=>{
       entryReady=!!window.DuelEntrance&&!missing.length;
       if(window.DuelPreviews&&entryReady&&options.intro)DuelOpening.allowIntro();
