@@ -34,7 +34,7 @@
     return panel?.open ? panel : null;
   }
   const listeners = new Set();
-  let rotated = false, locked = false, fittedZoom = 1, last, lastPage;
+  let rotated = false, locked = false, fittedZoom = 1, fittedInsets, last, lastPage;
   const stageTouches = new Set(), sliders = new Map();
   let panelScroll = null;
 
@@ -47,9 +47,10 @@
     const h = view?.height ? Math.round(view.height * zoom) : innerHeight;
     const css = getComputedStyle(root);
     const inset = side => parseFloat(css.getPropertyValue('--inset-' + side)) || 0;
-    const left = inset('left'), top = inset('top');
-    const safeW = Math.max(1, w - left - inset('right'));
-    const safeH = Math.max(1, h - top - inset('bottom'));
+    const left = inset('left'), top = inset('top'), right = inset('right'), bottom = inset('bottom');
+    const insets = [left, top, right, bottom].join();
+    const safeW = Math.max(1, w - left - right);
+    const safeH = Math.max(1, h - top - bottom);
 
     // 只保留横屏。窄桌面和近方屏取安全区居中的 4:3，宽屏沿用实际比例。
     const turn = touch && h > w;
@@ -58,10 +59,11 @@
     // 同一页允许放大阅读。切到另一页时按当前可见区域重新居中，保留浏览器缩放。
     const page = openPanel()?.dataset.view;
     if (zoom > fittedZoom && page && page === lastPage && last && turn === rotated &&
-        last.width === width && last.height === height) return last;
+        fittedInsets === insets && last.width === width && last.height === height) return last;
     if (page !== lastPage || turn !== rotated) clearDrags();
     lastPage = page;
     fittedZoom = zoom;
+    fittedInsets = insets;
     rotated = turn;
     root.toggleAttribute('data-rotated', rotated);
     root.style.setProperty('--center-x', (view?.offsetLeft || 0) + (left + safeW / 2) / zoom + 'px');
@@ -178,6 +180,17 @@
 
   window.DuelViewport = {read, refresh, vector, isDrag, onChange(fn) { listeners.add(fn); }};
   read();
+  // 宿主可只更新 env(safe-area-inset-*)。分开观察两角，左右留白互换时总宽不变也能归位。
+  if (window.ResizeObserver) {
+    const observer = new ResizeObserver(refresh);
+    for (const [x, y] of [['left', 'top'], ['right', 'bottom']]) {
+      const probe = document.createElement('div');
+      probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none;contain:strict;' +
+        'width:var(--inset-' + x + ',0px);height:var(--inset-' + y + ',0px)';
+      document.body.appendChild(probe);
+      observer.observe(probe);
+    }
+  }
   window.addEventListener('resize', refresh);
   window.addEventListener('scroll', refresh, {passive: true});
   window.addEventListener('orientationchange', restore);
@@ -7157,8 +7170,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
       const plate=scene?null:ShukuArt.get(this.street.plate);
       if(this.bgKey!==this.street.plate||this.bgImg!==scene||this.bgPlate!==plate){
         this.bgKey=this.street.plate;this.bgImg=scene;this.bgPlate=plate;
-        this.floor.width=Math.ceil((w+40)*r);this.floor.height=Math.ceil((H+40)*r);
-        const g=this.floor.getContext('2d');g.scale(r,r);
+        // 高清街景常在首轮交手时到达。重设同样的宽高也会清空画布并重置绘图状态。
+        const width=Math.ceil((w+40)*r),height=Math.ceil((H+40)*r);
+        if(this.floor.width!==width)this.floor.width=width;
+        if(this.floor.height!==height)this.floor.height=height;
+        const g=this.floor.getContext('2d');
+        g.setTransform(r,0,0,r,0,0);
+        g.clearRect(0,0,width/r,height/r);
         if(scene)cover(g,scene,0,0,w+40,H+40);
         else shinjuku(g,w+40,H+40,off+492,this.street,plate);
       }
