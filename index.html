@@ -13,15 +13,36 @@
 
 window.DuelStartup = (() => {
 function watch(notify) {
-const limit = setTimeout(fire, 15000);
-const probe = setInterval(() => {
+
+
+let limit, probe;
+const observer = new MutationObserver(records => {
+if (records.some(({target}) => {
+const el = target.nodeType === Node.TEXT_NODE ? target.parentElement : target;
+return el?.parentElement === document.body && (el.tagName === 'SCRIPT' || el.tagName === 'STYLE');
+})) arm();
+});
+observer.observe(document.body, {subtree:true, childList:true, characterData:true});
+function checkEnd() {
 
 const nav = performance.getEntriesByType?.('navigation')[0];
 if (document.readyState === 'loading' && nav?.responseEnd > 0 && nav.encodedBodySize === 0) fire();
-}, 3000);
-function cancel() { clearInterval(probe); clearTimeout(limit); }
-function fire() { cancel(); notify(); }
-return cancel;
+}
+function arm() {
+const resumed = limit === null;
+clearTimeout(limit);
+limit = setTimeout(fire, 15000);
+if (!probe) probe = setInterval(checkEnd, 3000);
+if (resumed) notify(false);
+}
+function stop() {
+clearInterval(probe);
+clearTimeout(limit);
+limit = probe = null;
+}
+function fire() { stop(); notify(true); }
+arm();
+return () => { stop(); observer.disconnect(); };
 }
 function retry() {
 const hint = document.getElementById('startupHint');
@@ -35,7 +56,10 @@ hint.replaceChildren(button);
 hint.hidden = false;
 }
 const announce = setTimeout(() => { document.getElementById('startupHint').hidden = false; }, 1500);
-const cancel = watch(retry);
+const cancel = watch(stalled => {
+if (stalled) retry();
+else document.getElementById('startupHint').textContent = '正在加载游戏…';
+});
 document.addEventListener('DOMContentLoaded', retry, {once:true});
 return {watch, ready() {
 clearTimeout(announce);
@@ -50,7 +74,10 @@ document.getElementById('startupHint').remove();
 'use strict';
 const root = document.documentElement;
 const coarse = matchMedia('(pointer: coarse)');
-const mobile = () => coarse.matches || navigator.maxTouchPoints > 0 &&
+
+let cachedTouch = false, touchedMobile = false;
+const mobile = () => coarse.matches || (cachedTouch && navigator.maxTouchPoints === 0) ||
+navigator.maxTouchPoints > 0 &&
 (navigator.userAgentData?.mobile || /Android|iPhone|iPad|Mobile|Macintosh/.test(navigator.userAgent));
 function openPanel() {
 const panel = document.getElementById('panel');
@@ -115,7 +142,11 @@ clearDrags();
 }
 document.addEventListener('pointerdown', e => {
 if (e.pointerType !== 'touch' || e.button !== 0) return;
-if (e.isPrimary) clearTouches();
+if (e.isPrimary) {
+clearTouches();
+
+touchedMobile = !!last?.mobile;
+}
 const panel = openPanel();
 if (!panel) {
 
@@ -156,7 +187,10 @@ if (e.type !== 'lostpointercapture') stageTouches.delete(e.pointerId);
 }
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) document.addEventListener(type, endDrag);
 window.addEventListener('blur', clearTouches);
-window.addEventListener('pagehide', clearTouches);
+window.addEventListener('pagehide', event => {
+cachedTouch = event.persisted && (touchedMobile || !!last?.mobile);
+clearTouches();
+});
 
 function refresh() {
 const size = read();
@@ -626,7 +660,8 @@ if (release) deck.buffer = null;
 
 function unload() {
 if (current?.audio) {
-idleAudio = current.waiting && previous?.audio && !previous.audio.paused ? previous.audio : current.audio;
+idleAudio = current.retryAudio ||
+(current.waiting && previous?.audio && !previous.audio.paused ? previous.audio : current.audio);
 }
 silence(previous, true);
 silence(current, true);
@@ -636,9 +671,10 @@ previous = current = null;
 function failed(deck, error) {
 
 if (deck !== current || error?.name === 'AbortError') return;
-if (error?.name === 'NotAllowedError' && previous?.audio && !previous.audio.paused) {
+if (error?.name === 'NotAllowedError' && (deck.retryAudio || (previous?.audio && !previous.audio.paused))) {
 
-singlePlayer = true;
+if (deck.retryAudio) idleAudio = deck.retryAudio;
+else singlePlayer = true;
 silence(deck, true);
 current = previous;
 previous = null;
@@ -739,8 +775,11 @@ if ((!current.waiting && transition < 1) || recovery < 1) frame = requestAnimati
 function switchTo(id, buffer = null) {
 failedId = null;
 
-if (previous && previous.weight > current.weight) silence(current, true);
-else {
+let interrupted;
+if (previous && previous.weight > current.weight) {
+interrupted = current.retryAudio || current.audio;
+silence(current, true);
+} else {
 silence(previous, true);
 previous = current;
 }
@@ -757,8 +796,9 @@ next.audio = idleAudio;
 idleAudio = null;
 } else if (upcoming?.id === id && !upcoming.audio.error) {
 next.audio = upcoming.audio;
+next.retryAudio = interrupted;
 upcoming = null;
-} else next.audio = new Audio();
+} else next.audio = interrupted || new Audio();
 if (upcoming) preload();
 const a = next.audio;
 a.loop = true;
@@ -772,6 +812,7 @@ a.onwaiting = () => { next.buffering = true; };
 a.onplaying = () => {
 next.buffering = false;
 if (next !== current || !next.waiting || !audible()) return;
+next.retryAudio = null;
 next.waiting = false;
 fadeStart = performance.now();
 update();
@@ -866,8 +907,9 @@ retryAt = 0;
 sync();
 }
 
-function deferPending(id) {
-if (selected !== id || !current?.waiting || previous) return false;
+function deferCover(slow) {
+if (selected !== 'T05' || !current?.audio || previous) return false;
+if (!current.waiting && !(slow && current.audio.networkState === HTMLMediaElement.NETWORK_LOADING)) return false;
 set(null);
 return true;
 }
@@ -902,7 +944,7 @@ update();
 document.addEventListener('visibilitychange', sync);
 window.addEventListener('pagehide', () => { pageHidden = true; sync(); });
 window.addEventListener('pageshow', () => { pageHidden = false; sync(); });
-window.DuelMusic = { unlock, enable, pause, set, preload, deferPending, volume, duck, wantsPlayback, isPlaying, isAnyPlaying, status, tracks };
+window.DuelMusic = { unlock, enable, pause, set, preload, deferCover, volume, duck, wantsPlayback, isPlaying, isAnyPlaying, status, tracks };
 })();
 
 </script>
@@ -986,7 +1028,7 @@ stalled = false;
 label();
 
 stopWatch?.();
-stopWatch = DuelStartup.watch(() => { stalled = true; label(); });
+stopWatch = DuelStartup.watch(value => { stalled = value; label(); });
 }
 function resume() {
 if (!failed && (ready || introReady) && queued && speakerPress === null && !isSuspended()) {
@@ -1018,12 +1060,9 @@ if (failed) return;
 queued = true;
 if (ready || introReady) return resume();
 
-
 if (game) game.unlockAudio();
 else music.unlock();
-if (window.DuelPreviews && !deferred && !listenRequested && mix.track === 'auto') {
-deferred = music.deferPending('T05');
-}
+status();
 label();
 }
 
@@ -1032,7 +1071,12 @@ function status() {
 clearTimeout(statusTimer);
 if (cover.hidden || isSuspended()) return;
 
-if (music.wantsPlayback()) statusTimer = setTimeout(status, 125);
+if (queued && !ready && !introReady && !failed && window.DuelPreviews &&
+!deferred && !listenRequested && mix.track === 'auto' && speakerPress === null) {
+deferred = music.deferCover(DuelOpening.deferIntroMusic);
+}
+
+if (!deferred && music.wantsPlayback()) statusTimer = setTimeout(status, 125);
 const value = music.status();
 const playing = music.isAnyPlaying();
 const state = deferred || value === 'blocked' || value === 'failed' ? 'ready' : value;
@@ -1061,12 +1105,13 @@ deferred = false;
 music.set('T05');
 }
 music.unlock(true); // 主动点播可立即重试，不等普通操作的重试间隔。
+status();
 }
 function pressMusic() {
 if (music.isAnyPlaying()) setMusic(false);
 else {
 if (!music.wantsPlayback()) setMusic(true);
-listenToCover();
+return listenToCover();
 }
 status();
 }
@@ -1148,6 +1193,7 @@ status();
 window.DuelOpening = {
 mix, defaultVolume, save, progress, status, finish, allowIntro, retry, lowData,
 get suspended() { return isSuspended(); },
+get waitingForBattle() { return !!window.DuelPreviews && !ready && !failed; },
 
 get slowImages() { return (connection?.downlink > 0 && connection.downlink <= 1) || performance.now() - openingAt > 6000; },
 
@@ -1230,6 +1276,9 @@ const waiting = new Map();
 let battleClosed = !previews;
 const upgrades = new Map(), delayed = new Map();
 const used = new Set();
+
+const sceneDownloads = new Set(), leftScene = new Error('已离开画面');
+let phase = 'cover';
 let slow = false, resumeImages, waitForSkip;
 const optional = new Map(), missing = new Set();
 let tailProgress;
@@ -1252,9 +1301,21 @@ c.drawImage(img, x, y, w, h, dx, dy, dw, dh);
 }
 
 
-async function download(source, timeout, priority) {
+function trackScene(scene, cancel) {
+if (!scene) return;
+const job = {scene, timer:null, cancel};
+sceneDownloads.add(job);
+return () => {
+clearTimeout(job.timer);
+sceneDownloads.delete(job);
+};
+}
+
+
+async function download(source, timeout, priority, scene) {
 const controller = new AbortController();
-let deadline;
+let deadline, cancelled = false;
+const finish = trackScene(scene, () => { cancelled = true; controller.abort(); });
 function progress() {
 clearTimeout(deadline);
 deadline = setTimeout(() => controller.abort(), timeout);
@@ -1272,31 +1333,40 @@ if (done) return new Blob(chunks, {type:'image/webp'});
 if (value.byteLength) { chunks.push(value); progress(); }
 }
 } catch (error) {
+if (cancelled) throw leftScene;
 if (controller.signal.aborted) throw new DOMException('高清图片超时', 'TimeoutError');
 controller.abort();
 throw error;
-} finally { clearTimeout(deadline); }
+} finally {
+clearTimeout(deadline);
+finish?.();
+}
 }
 
 
 async function requestImage(source, img, timeout = 0) {
 const remote = /^https?:$/.test(location.protocol) && !source.startsWith('data:');
+const scene = remote && timeout && (images[keyOf(source)] ? 'cover' : source.includes('/intro/') ? 'intro' : null);
 async function load() {
+
+if (scene && scene !== phase) throw leftScene;
 const stream = remote && timeout && window.fetch && window.AbortController && URL.createObjectURL;
-const objectURL = stream ? URL.createObjectURL(await download(source, timeout, img.fetchPriority)) : null;
-let deadline;
+const objectURL = stream ? URL.createObjectURL(await download(source, timeout, img.fetchPriority, scene)) : null;
+let deadline, finish;
 try {
 await new Promise((resolve, reject) => {
 
-if (timeout && !objectURL) deadline = setTimeout(() => {
-img.removeAttribute('src');
-reject(new DOMException('高清图片超时', 'TimeoutError'));
-}, timeout);
+if (timeout && !objectURL) {
+const stop = error => { reject(error); img.removeAttribute('src'); };
+deadline = setTimeout(() => stop(new DOMException('高清图片超时', 'TimeoutError')), timeout);
+finish = trackScene(scene, () => stop(leftScene));
+}
 img.onload = resolve;
 img.onerror = () => reject(new Error(source.startsWith('data:') ? '内嵌图片加载失败' : '图片加载失败 ' + source));
 img.src = objectURL || source;
 }).finally(() => {
 clearTimeout(deadline);
+finish?.();
 img.onload = img.onerror = null;
 });
 if (timeout && img.decode) await img.decode();
@@ -1308,7 +1378,7 @@ throw error;
 }
 try { return await load(); }
 catch (error) {
-if (!remote || error?.name === 'TimeoutError') throw error;
+if (!remote || error === leftScene || error?.name === 'TimeoutError') throw error;
 await new Promise(resolve => setTimeout(resolve, 300));
 if (offline()) throw error;
 return load();
@@ -1363,7 +1433,7 @@ try {
 await original(source, full, timeout);
 } catch (error) {
 
-if (offline()) { upgrades.set(key, improve); return; }
+if (error === leftScene || offline()) { upgrades.set(key, improve); return; }
 
 if (error?.name === 'TimeoutError' && timeout === 30000) delayed.set(key, () => improve(90000));
 return;
@@ -1464,8 +1534,16 @@ if (queue !== jobs || battleClosed) DuelOpening.progress(base + (end - base) * d
 await Promise.all(Array.from({length: Math.min(6, total)}, worker));
 }
 
-function refresh(phase) {
+function refresh(nextPhase) {
 if (!previews || DuelOpening.lowData) return;
+phase = nextPhase;
+
+for (const job of sceneDownloads) {
+if (job.scene === phase) {
+clearTimeout(job.timer);
+job.timer = null;
+} else if (job.timer === null) job.timer = setTimeout(job.cancel, 600);
+}
 clearTimeout(waitForSkip);
 waitForSkip = null;
 
@@ -2896,6 +2974,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = Duel;
 })(globalThis);
 
 </script>
+  <script>DuelOpening.progress(24);</script>
   <script>
 /* 场内特效由模拟时间驱动。绘制过程不改变随机序列，也不推进判定。 */
 (function (root) {
@@ -5721,7 +5800,26 @@ let context, output, warmed = false, unlocked = false;
 let speech = null, line = null, level = .9, generation = 0;
 let enabled = true, effectsOn = true, paused = false, pageHidden = false;
 let entering = false, pausedLine = null;
+let missedEffects = 0, reply;
+const streamingIntro = () => entering && window.DuelOpening?.waitingForBattle;
 const speechStartMs = 800, nativeEffectMs = 450;
+
+const startLimit = clip => !clip.spoken ? nativeEffectMs : clip.early ? 1800 : speechStartMs;
+function cancelReply() {
+if (!reply) return;
+reply.removeAttribute('src');
+reply.load();
+reply = null;
+}
+function prepareReply() {
+
+if (!streamingIntro() || !available(false) || !enabled || !level || reply || idle.has('SA2')) return;
+try {
+reply = new Audio();
+reply.preload = 'auto';
+reply.src = files.SA2;
+} catch (_) { reply = null; }
+}
 const auditions = [0, 0];
 const clamp = n => Math.min(1, Math.max(0, n));
 const available = menu => unlocked && !pageHidden && !document.hidden && (!paused || menu);
@@ -5774,11 +5872,11 @@ catch (_) { /* A caption failure must not break input or playback. */ }
 function playingInTime(clip) {
 
 const a = clip.audio;
-return !clip.spoken && a && !a.paused && a.currentTime > 0 &&
-performance.now() - a.currentTime * 1000 <= clip.due + nativeEffectMs;
+return (!clip.spoken || clip.early) && a && !a.paused && a.currentTime > 0 &&
+performance.now() - a.currentTime * 1000 <= clip.due + startLimit(clip);
 }
 const overdue = clip => clip.startTimer != null &&
-performance.now() >= clip.due + (clip.spoken ? speechStartMs : nativeEffectMs) && !playingInTime(clip);
+performance.now() >= clip.due + startLimit(clip) && !playingInTime(clip);
 function clearStartTimer(clip) {
 clearTimeout(clip.startTimer);
 clip.startTimer = null;
@@ -5824,6 +5922,7 @@ for (const clip of live) if (filter(clip)) end(clip);
 
 function silence() {
 generation++;
+cancelReply();
 for (const hero of charging) stopCharge(hero);
 clear(() => true);
 }
@@ -5831,12 +5930,17 @@ clear(() => true);
 function stop() {
 silence();
 entering = false;
+missedEffects = 0;
 pausedLine = null;
 }
 
 
+function discardWaitingLine() {
+if (speech?.early && !speech.started && !playingInTime(speech)) end(speech);
+}
 
 function suspend() {
+discardWaitingLine();
 if (entering && speech?.priority === 3 && (speech.id === 'GA1' || speech.id === 'SA2')) {
 const { id, hero, audio, node, offset, begin } = speech;
 const at = audio ? audio.currentTime :
@@ -5857,7 +5961,7 @@ speak(id, hero, 3, .018, undefined, at);
 function volume(value) {
 if (!Number.isFinite(value)) return level;
 level = clamp(value);
-if (!level) pausedLine = null;
+if (!level) { cancelReply(); pausedLine = null; }
 if (speech) {
 if (!level) end(speech);
 else if (speech.gain) speech.gain.gain.setTargetAtTime(level, context.currentTime, .018);
@@ -5866,11 +5970,18 @@ else if (speech.audio) speech.audio.volume = level;
 return level;
 }
 
+function expireNative(clip) {
+if (clip.early && !clip.spoken && clip.audio?.readyState < 2) missedEffects++;
+end(clip);
+if (clip.early && clip.id === 'GA1') prepareReply();
+}
+
 function announce(clip, duration) {
 if (!live.has(clip) || clip.started) return;
-if (overdue(clip)) return end(clip);
+if (overdue(clip)) return expireNative(clip);
 clearStartTimer(clip);
 clip.started = true;
+if (clip.early && !clip.spoken) missedEffects = 0;
 notify(clip, Number.isFinite(duration) && duration > 0 ? duration : 1);
 }
 
@@ -5880,8 +5991,12 @@ if (!live.has(clip)) return;
 const run = () => {
 if (!live.has(clip)) return;
 if (overdue(clip)) return end(clip);
+
+if (!clip.spoken && missedEffects >= 2 && streamingIntro() && !idle.has(clip.id)) return end(clip);
 try {
-const a = clip.audio = idle.get(clip.id) || new Audio(files[clip.id]);
+const prepared = clip.id === 'SA2' && reply;
+if (prepared) reply = null;
+const a = clip.audio = prepared && !prepared.error ? prepared : idle.get(clip.id) || new Audio(files[clip.id]);
 idle.delete(clip.id);
 a.volume = clip.spoken ? level : clip.power;
 if (clip.offset) a.currentTime = clip.offset;
@@ -5893,10 +6008,11 @@ a.play()?.catch(() => end(clip));
 };
 const left = clip.due - performance.now();
 
-if (!clip.spoken) clip.startTimer = setTimeout(() => {
-if (playingInTime(clip)) announce(clip);
-else end(clip);
-}, left + nativeEffectMs);
+if (!clip.spoken || clip.early) clip.startTimer = setTimeout(() => {
+if (!live.has(clip)) return;
+if (playingInTime(clip)) announce(clip, clip.audio.duration);
+else expireNative(clip);
+}, left + startLimit(clip));
 if (left > 1) clip.timer = setTimeout(run, left);
 else run();
 }
@@ -5939,6 +6055,7 @@ else announce(clip, remaining);
 
 function schedule(clip, delay) {
 clip.due = performance.now() + delay * 1000;
+clip.early = streamingIntro() && (!clip.spoken || (clip.priority === 3 && !clip.offset));
 live.add(clip);
 
 if (clip.spoken && !entering && clip.priority < 4) {
@@ -6110,6 +6227,10 @@ function entrance(cue) {
 if (!available(false)) return;
 if (cue === 'street') stop();
 entering = true;
+if (cue === 'versus' || cue === 'rush' || cue === 'impact') {
+cancelReply();
+discardWaitingLine();
+}
 switch (cue) {
 case 'street':
 fx('FX09', .32);
@@ -6168,11 +6289,16 @@ return true;
 function enable(value) {
 enabled = !!value;
 if (!enabled) {
+cancelReply();
 pausedLine = null;
 if (speech) end(speech);
 }
 }
-function effects(value) { effectsOn = !!value; if (!effectsOn) clear(v => !v.spoken); }
+function effects(value) {
+effectsOn = !!value;
+missedEffects = 0;
+if (!effectsOn) clear(v => !v.spoken);
+}
 function pause(value = true) {
 if (value) {
 suspend();
@@ -6818,6 +6944,7 @@ window.ShukuArt={get,use,ready,sprite,joint,hands,action,crop,get revision(){ret
 })();
 
 </script>
+  <script>DuelOpening.progress(26);</script>
   <script>
 
 (() => {
@@ -7631,12 +7758,21 @@ return {};
 }
 function open(initial,area,back) {
 const menu=$('studyLesson'), who=$('studyHero'), slider=$('studyFrame'), ref=$('studyRef');
-const canvas=$('studyCanvas'), scene=new DuelScene(canvas);
+const canvas=$('studyCanvas'), scene=new DuelScene(canvas,invalidate);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
-let frame=0,game,lesson,pic=0,playing=false,handle=0,last=0,carry=0,rate=.5,dirty=true;
-let revision=ShukuArt.revision,referenceSource;
+let frame=0,game,lesson,pic=0,playing=false,handle=null,last=0,carry=0,rate=.5,dirty=true;
+let referenceSource,closed=false;
 who.value=initial;
 scene.resize(900,.75,0);
+
+function requestFrame(){
+if(!closed&&handle===null&&!DuelOpening.suspended)handle=requestAnimationFrame(render);
+}
+function invalidate(){dirty=true;requestFrame();}
+function resume(){
+last=performance.now();
+invalidate();
+}
 function reset(){
 const [key,,,gap]=lesson;
 const streetLesson=key==='stage'||key==='west';
@@ -7664,31 +7800,30 @@ if(target<frame)reset();
 while(frame<target)step();
 slider.value=frame;
 $('studyTick').textContent='第 '+frame+' / '+lesson[4]+' 帧';
-dirty=true;
+invalidate();
 }
 function setPlay(run) {
 playing=run;last=performance.now();carry=0;
 $('studyPlay').textContent=playing?'暂停':'播放';
 $('studyPlay').setAttribute('aria-pressed',String(playing));
+if(playing)requestFrame();
 }
 function freeze(at){setPlay(false);seek(at);}
 function render(now){
-if(revision!==ShukuArt.revision){
-revision=ShukuArt.revision;
-if(referenceSource!==ShukuArt.get(lesson[2][pic]))reference();
-dirty=true;
-}
-if(playing&&!document.hidden) {
+handle=null;
+if(closed||DuelOpening.suspended)return;
+if(playing) {
 carry+=Math.max(0,Math.min(.1,(now-last)/1000))*rate*60;
 const steps=Math.floor(carry);
 if(steps){seek((frame+steps)%(lesson[4]+1));carry-=steps;}
 }
 last=now;
 if(dirty){
+if(referenceSource!==ShukuArt.get(lesson[2][pic]))reference();
 scene.render(game,{lobby:false});
 dirty=false;
 }
-handle=requestAnimationFrame(render);
+if(playing)requestFrame();
 }
 function reference() {
 const ids=lesson[2],id=ids[pic];
@@ -7731,14 +7866,26 @@ $('studyPlay').onclick=()=>setPlay(!playing);
 $('studyKey').onclick=()=>freeze(lesson[5]);
 $('studySpeed').onclick=e=>{rate=rate===.5?1:rate===1?.25:.5;e.currentTarget.textContent=rate+'×';};
 $('studyBack').onclick=back;
+document.addEventListener('duelartchange',invalidate);
+document.addEventListener('visibilitychange',resume);
+window.addEventListener('pageshow',resume);
 choose();
-handle=requestAnimationFrame(render);
-return {get hero(){return Number(who.value);},stop(){cancelAnimationFrame(handle);}};
+function stop(){
+closed=true;
+if(handle!==null)cancelAnimationFrame(handle);
+document.removeEventListener('duelartchange',invalidate);
+document.removeEventListener('visibilitychange',resume);
+window.removeEventListener('pageshow',resume);
+
+canvas.width=scene.floor.width=0;
+}
+return {get hero(){return Number(who.value);},stop};
 }
 window.DuelStudy={open,layout};
 })();
 
 </script>
+  <script>DuelOpening.progress(27);</script>
   <script>
 /* 按原片时间寻址的入场图。由 tools/prepare-entrance.py 更新下方清单。 */
 (function (root) {
@@ -8328,10 +8475,14 @@ function playMusic(){
 music.set(backgroundTrack(),phase==='intro'&&selected==='auto');
 prepareNextTrack();
 }
+let waitingToPreload=false;
 function prepareNextTrack(){
 if(!$('cover').dataset.artReady)return;
 
 if(window.DuelPreviews&&(!assetsReady||document.readyState==='loading'))return;
+
+waitingToPreload=!!window.DuelPreviews&&(DuelOpening.suspended||navigator.onLine===false);
+if(waitingToPreload)return;
 const auto=selected==='auto'&&musicOn&&volume;
 const lobbyTrack=options.hero?'T07':'T01';
 let next=null;
@@ -9184,7 +9335,13 @@ voice?.enable(voiceOn);voice?.effects(enabled);voice?.volume(voiceVolume/100);
 sound.enable(enabled);audioStatus();
 resetMatch();renderMode();
 DuelOpening.connect({openGame, showCover, toggleMusic, toggleFull, unlockAudio, loadingChanged});
-if(window.DuelPreviews)document.addEventListener('DOMContentLoaded',prepareNextTrack,{once:true});
+if(window.DuelPreviews){
+const resumePreload=()=>{if(waitingToPreload)prepareNextTrack();};
+document.addEventListener('DOMContentLoaded',prepareNextTrack,{once:true});
+document.addEventListener('visibilitychange',resumePreload);
+window.addEventListener('pageshow',resumePreload);
+window.addEventListener('online',resumePreload);
+}
 DuelCover.ready.then(async()=>{
 prepareNextTrack();
 const intro=window.EntryArt?.ready?.catch(()=>['intro']).then(missing=>{
